@@ -10,6 +10,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace factor {
 namespace {
@@ -17,12 +18,15 @@ using Vec=std::vector<double>;
 constexpr double missing=std::numeric_limits<double>::quiet_NaN();
 struct Feature { const char* name; const char* group; };
 const std::vector<Feature> schema={
- {"momentum_5","technical"},{"momentum_20","technical"},{"momentum_60","technical"},{"trend_20","technical"},{"volatility_20","technical"},{"relative_volume","technical"},{"drawdown_60","technical"},{"year_cycle_sin","cycle"},{"year_cycle_cos","cycle"},{"market_momentum_20","market"},{"relative_strength","market"},
+ {"momentum_5","technical"},{"momentum_20","technical"},{"momentum_60","technical"},{"trend_20","technical"},{"volatility_20","technical"},{"volatility_60","technical"},{"volatility_ratio","technical"},{"relative_volume","technical"},{"drawdown_60","technical"},{"year_cycle_sin","cycle"},{"year_cycle_cos","cycle"},{"market_momentum_20","market"},{"market_momentum_60","market"},{"market_breadth_20","market"},{"relative_strength","market"},
  {"revenue_qoq","fundamental"},{"profit_qoq","fundamental"},{"revenue_yoy","fundamental"},{"profit_yoy","fundamental"},{"net_margin","fundamental"},{"debt_equity","fundamental"},{"cashflow_margin","fundamental"},{"orderbook_qoq","fundamental"},{"orderbook_to_revenue","fundamental"},{"raw_material_cost_qoq","fundamental"},{"raw_material_share","fundamental"},{"export_share","fundamental"},{"capacity_utilization","fundamental"},{"sector_cycle","fundamental"},
  {"repo_rate","macro"},{"repo_change_90d","macro"},{"fed_rate","macro"},{"fed_change_90d","macro"},{"rate_spread","macro"},{"gold_change_90d","macro"},{"oil_change_90d","macro"},{"copper_change_90d","macro"},{"aluminum_change_90d","macro"},{"coal_change_90d","macro"},{"usd_inr_change_30d","macro"},{"rbi_meeting_30d","macro"},{"fed_meeting_30d","macro"},
  {"debt_rate_interaction","interaction"},{"oil_input_interaction","interaction"},{"fx_export_interaction","interaction"},{"orders_revenue_interaction","interaction"},{"growth_margin_interaction","interaction"}
 };
-const auto index_of=[](const std::string& name){for(std::size_t i=0;i<schema.size();++i)if(name==schema[i].name)return i;return schema.size();};
+std::size_t index_of(std::string_view name){
+    static const auto indices=[] {std::map<std::string_view,std::size_t> result;for(std::size_t i=0;i<schema.size();++i)result.emplace(schema[i].name,i);return result;}();
+    const auto found=indices.find(name);return found==indices.end()?schema.size():found->second;
+}
 bool known(double x){return std::isfinite(x);}
 double avg(const Vec& x){return x.empty()?0:std::accumulate(x.begin(),x.end(),0.0)/x.size();}
 double quantile(Vec x,double p){if(x.empty())return 0;std::sort(x.begin(),x.end());const double j=p*(x.size()-1);const auto lo=static_cast<std::size_t>(j);return x[lo]+(x[std::min(lo+1,x.size()-1)]-x[lo])*(j-lo);}
@@ -36,7 +40,7 @@ struct Timed {std::string date;double value;};
 using Timelines=std::map<std::pair<std::string,std::string>,std::vector<Timed>>;
 struct Context {
     Timelines timelines;
-    std::map<std::string,double> market;
+    std::map<std::string,double> market,market60,breadth20;
     const std::vector<Timed>* series(const std::string& symbol,const std::string& name)const{const auto it=timelines.find({symbol,name});return it==timelines.end()?nullptr:&it->second;}
     double latest(const std::string& symbol,const std::string& name,const std::string& asof,int max_age)const{
         const auto* t=series(symbol,name);if(!t)return missing;
@@ -52,9 +56,13 @@ struct Context {
 Context make_context(const History& history,const std::vector<Point>& points){
     Context c;for(const auto& p:points)if(known(p.value))c.timelines[{p.symbol,p.name}].push_back({p.date,p.value});
     for(auto& [key,t]:c.timelines){std::sort(t.begin(),t.end(),[](const Timed& a,const Timed& b){return a.date<b.date;});if(std::adjacent_find(t.begin(),t.end(),[](const Timed& a,const Timed& b){return a.date==b.date;})!=t.end())throw std::runtime_error("Duplicate point-in-time factor for "+key.first+"/"+key.second);}
-    std::map<std::string,Vec> breadth;
-    for(const auto& [s,bars]:history)if(!is_index(s))for(std::size_t i=20;i<bars.size();++i)if(bars[i-20].close>0)breadth[bars[i].date].push_back(std::log(bars[i].close/bars[i-20].close));
-    for(const auto& [d,r]:breadth)if(r.size()>=5)c.market[d]=quantile(r,.5);
+    std::map<std::string,Vec> breadth,long_breadth;
+    for(const auto& [s,bars]:history)if(!is_index(s))for(std::size_t i=20;i<bars.size();++i){
+        if(bars[i-20].close>0)breadth[bars[i].date].push_back(std::log(bars[i].close/bars[i-20].close));
+        if(i>=60&&bars[i-60].close>0)long_breadth[bars[i].date].push_back(std::log(bars[i].close/bars[i-60].close));
+    }
+    for(const auto& [d,r]:breadth)if(r.size()>=5){c.market[d]=quantile(r,.5);c.breadth20[d]=static_cast<double>(std::count_if(r.begin(),r.end(),[](double x){return x>0;}))/r.size();}
+    for(const auto& [d,r]:long_breadth)if(r.size()>=5)c.market60[d]=quantile(r,.5);
     return c;
 }
 void interactions(Vec& x){auto get=[&](const char* key){return x[index_of(key)];};auto put=[&](const char* key,double value){x[index_of(key)]=value;};put("rate_spread",known(get("repo_rate"))&&known(get("fed_rate"))?get("repo_rate")-get("fed_rate"):missing);put("debt_rate_interaction",product(get("debt_equity"),get("repo_change_90d")));put("oil_input_interaction",product(get("oil_change_90d"),get("raw_material_share")));put("fx_export_interaction",product(get("usd_inr_change_30d"),get("export_share")));put("orders_revenue_interaction",product(get("orderbook_qoq"),get("revenue_qoq")));put("growth_margin_interaction",product(get("revenue_yoy"),get("net_margin")));}
@@ -64,10 +72,15 @@ Vec features(const std::string& symbol,const std::vector<quant::Bar>& bars,std::
     put("momentum_5",std::log(close/bars[i-5].close));put("momentum_20",std::log(close/bars[i-20].close));put("momentum_60",std::log(close/bars[i-60].close));
     double sum=0,volume=0,ret=0,squares=0,peak=close;
     for(std::size_t j=i-19;j<=i;++j){sum+=bars[j].close;volume+=bars[j].volume;const auto r=std::log(bars[j].close/bars[j-1].close);ret+=r;squares+=r*r;}
-    for(std::size_t j=i-59;j<=i;++j)peak=std::max(peak,bars[j].close);
+    double ret60=0,squares60=0;
+    for(std::size_t j=i-59;j<=i;++j){peak=std::max(peak,bars[j].close);const double r=std::log(bars[j].close/bars[j-1].close);ret60+=r;squares60+=r*r;}
     put("trend_20",std::log(close/(sum/20)));put("volatility_20",std::sqrt(std::max(1e-8,(squares-ret*ret/20)/19)));put("relative_volume",std::log((b.volume+1)/(volume/20+1)));put("drawdown_60",std::log(close/peak));
+    const double vol60=std::sqrt(std::max(1e-8,(squares60-ret60*ret60/60)/59));
+    put("volatility_60",vol60);put("volatility_ratio",x[index_of("volatility_20")]/vol60);
     const double month=static_cast<unsigned>(std::chrono::year_month_day{day(date)}.month());const double angle=6.283185307179586*month/12;put("year_cycle_sin",std::sin(angle));put("year_cycle_cos",std::cos(angle));
     if(c.market.contains(date)){put("market_momentum_20",c.market.at(date));put("relative_strength",x[index_of("momentum_20")]-c.market.at(date));}
+    if(c.market60.contains(date))put("market_momentum_60",c.market60.at(date));
+    if(c.breadth20.contains(date))put("market_breadth_20",c.breadth20.at(date));
     for(const auto& f:schema)if(std::string(f.group)=="fundamental")put(f.name,c.latest(symbol,f.name,date,200));
     const auto repo=c.latest("GLOBAL","repo_rate",date,21),fed=c.latest("GLOBAL","fed_rate",date,21);put("repo_rate",repo);put("fed_rate",fed);put("repo_change_90d",c.change("repo_rate",date,90,21,true));put("fed_change_90d",c.change("fed_rate",date,90,21,true));
     for(const auto* commodity:{"gold","oil","copper","aluminum","coal"})put((std::string(commodity)+"_change_90d").c_str(),c.change(std::string(commodity)+"_usd",date,90,80));
@@ -145,7 +158,7 @@ Model select_and_fit(const Refs& train){
     auto m=fit(trailing_rows(train,fraction),lambda);m.blend=blend;m.training_fraction=fraction;return m;
 }
 
-struct Validation {double mae=0,baseline=0,accuracy=0,trade_mean=0,trade_win_rate=0;std::size_t n=0,windows=0,trades=0;bool target_specific=false;Vec residuals,adverse;};
+struct Validation {double mae=0,baseline=0,accuracy=0,trade_mean=0,trade_win_rate=0;std::size_t n=0,windows=0,trades=0;bool target_specific=false;Vec residuals,adverse,volatilities;};
 Validation validate_walk(const Refs& all,const std::string& target,double cost_bps){
     Validation result;const auto dates=unique_dates(all);if(dates.size()<18)return result;
     struct Pred{const Sample* row;double prediction,baseline;};std::vector<Pred> preds;
@@ -156,7 +169,7 @@ Validation validate_walk(const Refs& all,const std::string& target,double cost_b
     const bool own=target_count>=12;result.target_specific=own;std::string end_of_window,trade_end;
     const double cost=cost_bps/10000,net_multiplier=(1-cost)/(1+cost),break_even=-std::log(net_multiplier);
     for(const auto& p:preds){if(own&&p.row->symbol!=target)continue;const auto& s=*p.row;result.mae+=std::abs(s.y-p.prediction);result.baseline+=std::abs(s.y-p.baseline);result.accuracy+=(s.y>0)==(p.prediction>0);++result.n;
-        const double scale=std::max(.002,s.vol);result.residuals.push_back((s.y-p.prediction)/scale);result.adverse.push_back(s.adverse/scale);
+        const double scale=std::max(.002,s.vol);result.residuals.push_back((s.y-p.prediction)/scale);result.adverse.push_back(s.adverse/scale);result.volatilities.push_back(scale);
         if(end_of_window.empty()||s.date>end_of_window){++result.windows;end_of_window=s.end;}
         // Only cost-clearing, non-overlapping target-specific predictions count toward economic evidence.
         if(own&&p.prediction>break_even&&(trade_end.empty()||s.date>=trade_end)){
@@ -169,22 +182,51 @@ Validation validate_walk(const Refs& all,const std::string& target,double cost_b
     return result;
 }
 
-struct Shock {std::string name;std::vector<std::pair<std::string,double>> changes;double dispersion=1;};
+double wilson_lower(double rate,std::size_t n){
+    if(!n)return 0;
+    constexpr double z=1.2815515655446004; // one-sided 90% Wilson bound
+    const double size=static_cast<double>(n),z2=z*z;
+    return std::max(0.0,(rate+z2/(2*size)-z*std::sqrt((rate*(1-rate)+z2/(4*size))/size))/(1+z2/size));
+}
+
+void assess_regime(Forecast& f,const Vec& current,const Model& m,const Validation& v,const std::vector<quant::Bar>& bars,std::size_t count,double cost_bps){
+    const auto get=[&](const char* name){return current[index_of(name)];};
+    f.broad_market_available=known(get("market_momentum_20"))&&known(get("market_momentum_60"));
+    f.market_trend_20=f.broad_market_available?get("market_momentum_20"):get("momentum_20");
+    f.market_trend_60=f.broad_market_available?get("market_momentum_60"):get("momentum_60");
+    f.volatility_floor=std::max({.002,get("volatility_20"),get("volatility_60"),quantile(v.volatilities,.5)});
+    const bool declining=f.market_trend_20<0&&f.market_trend_60<0&&(get("momentum_20")<0||get("momentum_60")<0);
+    const bool sudden_decline=f.market_trend_20 < -f.volatility_floor*std::sqrt(20.0)&&get("momentum_20")<0;
+    f.risk_off=declining||sudden_decline;
+    const std::set<std::string_view> regime_features={"momentum_20","momentum_60","market_momentum_20","market_momentum_60","volatility_ratio","repo_change_90d","fed_change_90d","usd_inr_change_30d"};
+    for(std::size_t i=0;i<m.d.cols.size();++i){const auto col=m.d.cols[i];if(known(current[col])&&regime_features.contains(schema[col].name))f.max_regime_z=std::max(f.max_regime_z,std::abs((current[col]-m.d.mean[i])/m.d.scale[i]));}
+    f.regime_outside=f.max_regime_z>3.5;
+    if(f.requested_sessions>42){
+        const auto begin=bars.begin()+static_cast<std::ptrdiff_t>(count>260?count-260:0);
+        quant::Settings settings;settings.fee_bps=cost_bps;settings.slip_bps=0;
+        const auto recent=quant::holding_signal(std::vector<quant::Bar>(begin,bars.begin()+static_cast<std::ptrdiff_t>(count)),settings,21);
+        f.short_confirmation_ready=recent.ready;f.short_confirmation=recent.probability;
+    }
+}
+
+struct Shock {std::string name;std::vector<std::pair<std::string,double>> changes;double dispersion=1;double gap=0;bool upside=false;};
 const std::vector<Shock> shocks={
  {"Learned baseline",{},1},
- {"Business upside",{{"revenue_qoq",.10},{"profit_qoq",.15},{"orderbook_qoq",.20}},1},
+ {"Business upside",{{"revenue_qoq",.10},{"profit_qoq",.15},{"orderbook_qoq",.20}},1,0,true},
  {"Business deterioration",{{"revenue_qoq",-.10},{"profit_qoq",-.15},{"orderbook_qoq",-.20},{"net_margin",-.03}},1},
  {"RBI / Fed tightening",{{"repo_rate",1},{"fed_rate",1},{"repo_change_90d",1},{"fed_change_90d",1}},1.15},
  {"Raw materials squeeze",{{"oil_change_90d",.20},{"copper_change_90d",.15},{"aluminum_change_90d",.15},{"raw_material_cost_qoq",.15}},1.25},
- {"Risk-off / weaker rupee",{{"gold_change_90d",.15},{"usd_inr_change_30d",.05},{"market_momentum_20",-.10}},1.35},
+ {"Risk-off / weaker rupee",{{"gold_change_90d",.15},{"usd_inr_change_30d",.05},{"market_momentum_20",-.10}},1.35,-.1053605156578263},
  {"High uncertainty",{},1.5}
 };
-StressResult simulate(const Model& m,const Vec& current,const Validation& v,int requested,int step,double cost,int paths,const Shock& shock){
+StressResult simulate(const Model& m,const Vec& current,const Validation& v,int requested,int step,double cost,int paths,const Shock& shock,double volatility_floor,bool risk_off){
     Vec altered=current;std::size_t changed=0;for(const auto& [name,delta]:shock.changes){const auto j=index_of(name);if(j<altered.size()&&known(altered[j])&&std::find(m.d.cols.begin(),m.d.cols.end(),j)!=m.d.cols.end()){altered[j]+=delta;++changed;}}
-    interactions(altered);const double expected=predict(m,altered),vol=std::max(.002,current[index_of("volatility_20")]);
+    interactions(altered);double expected=shock.gap<0?std::min(predict(m,altered),predict(m,current)):predict(m,altered);
+    // A confirmed declining regime supplies no reliable evidence for extrapolating positive drift.
+    if(risk_off&&!shock.upside)expected=std::min(0.0,expected);
     const double round_trip=cost/10000;Vec outcomes, adverse;outcomes.reserve(paths);adverse.reserve(paths);
     std::mt19937_64 rng(2026);std::uniform_int_distribution<std::size_t> draw(0,v.residuals.size()-1);std::size_t losses=0,drawdowns=0;
-    for(int i=0;i<paths;++i){double log_return=0,low=0,peak=0,max_dd=0;for(int start=0;start<requested;start+=step){const double frac=std::min(step,requested-start)/static_cast<double>(step);const auto k=draw(rng);const double decay=std::exp(-static_cast<double>(start)/63);const auto increment=expected*decay*frac+v.residuals[k]*vol*shock.dispersion*std::sqrt(frac);const double excursion=v.adverse[k]*vol*shock.dispersion*std::sqrt(frac);const double path_low=std::min({log_return,log_return+excursion,log_return+increment});low=std::min(low,path_low);max_dd=std::max(max_dd,1-std::exp(std::min(0.0,path_low-peak)));log_return+=increment;peak=std::max(peak,log_return);}
+    for(int i=0;i<paths;++i){double log_return=shock.gap,low=std::min(0.0,shock.gap),peak=0,max_dd=1-std::exp(low);for(int start=0;start<requested;start+=step){const double frac=std::min(step,requested-start)/static_cast<double>(step);const auto k=draw(rng);const double vol=std::max(volatility_floor,v.volatilities[k]);const double decay=std::exp(-static_cast<double>(start)/63);const auto increment=expected*decay*frac+v.residuals[k]*vol*shock.dispersion*std::sqrt(frac);const double excursion=v.adverse[k]*vol*shock.dispersion*std::sqrt(frac);const double path_low=std::min({log_return,log_return+excursion,log_return+increment});low=std::min(low,path_low);max_dd=std::max(max_dd,1-std::exp(std::min(0.0,path_low-peak)));log_return+=increment;peak=std::max(peak,log_return);}
         const double pnl=std::exp(std::clamp(log_return,-80.0,40.0))*(1-round_trip)/(1+round_trip)-1;outcomes.push_back(pnl);adverse.push_back(std::exp(std::max(-80.0,low))-1);losses+=pnl<0;drawdowns+=max_dd>=.10;}
     std::sort(outcomes.begin(),outcomes.end());StressResult r;r.name=shock.name;r.worst=outcomes.front();r.best=outcomes.back();r.low=quantile(outcomes,.05);r.median=quantile(outcomes,.5);r.high=quantile(outcomes,.95);r.average=avg(outcomes);r.loss_chance=static_cast<double>(losses)/paths;r.target75=quantile(outcomes,.75);r.target90=quantile(outcomes,.90);r.adverse10=quantile(adverse,.10);r.drawdown_chance=static_cast<double>(drawdowns)/paths;r.changed=changed;
     const auto tail=std::max<std::size_t>(1,outcomes.size()/20);r.tail_loss=std::accumulate(outcomes.begin(),outcomes.begin()+static_cast<std::ptrdiff_t>(tail),0.0)/tail;return r;
@@ -208,6 +250,7 @@ Forecast forecast(const History& history,const std::vector<Point>& points,const 
     try{val=validate_walk(all,symbol,cost_bps);model=select_and_fit(all);}catch(const std::exception& error){f.reason=error.what();return f;}
     f.validation_rows=val.n;f.independent_windows=val.windows;f.model_mae=val.mae;f.baseline_mae=val.baseline;f.direction_accuracy=val.accuracy;f.skill=val.baseline>0?1-val.mae/val.baseline:0;f.ridge_weight=model.blend;
     f.independent_entry_signals=val.trades;f.heldout_trade_mean=val.trade_mean;f.heldout_trade_win_rate=val.trade_win_rate;f.training_fraction=model.training_fraction;
+    f.heldout_win_lower=wilson_lower(val.trade_win_rate,val.trades);
     const auto fitted_rows=trailing_rows(all,model.training_fraction);symbols.clear();
     for(const auto* row:fitted_rows)symbols.insert(row->symbol);
     f.training_rows=fitted_rows.size();f.training_symbols=symbols.size();
@@ -216,21 +259,35 @@ Forecast forecast(const History& history,const std::vector<Point>& points,const 
     for(const auto& def:schema){const auto active=std::find_if(f.effects.begin(),f.effects.end(),[&](const FeatureEffect& e){return e.name==def.name&&e.present;});if(active==f.effects.end()&&(std::string(def.group)=="fundamental"||std::string(def.group)=="macro"))f.gaps.push_back(def.name);}
     std::sort(f.effects.begin(),f.effects.end(),[](const FeatureEffect& a,const FeatureEffect& b){return std::abs(a.contribution)>std::abs(b.contribution);});
     if(val.residuals.size()<10){f.reason="Model fitted, but too few out-of-sample errors for calibrated simulation";return f;}
-    f.fitted=true;for(const auto& shock:shocks)f.scenarios.push_back(simulate(model,current,val,sessions,f.modeled_sessions,cost_bps,paths,shock));
+    assess_regime(f,current,model,val,bars,count,cost_bps);
+    f.fitted=true;
+    for(const auto& shock:shocks){
+        auto simulated=simulate(model,current,val,sessions,f.modeled_sessions,cost_bps,paths,shock,f.volatility_floor,f.risk_off);
+        if(shock.gap<0)f.risk_off_tail_loss=simulated.tail_loss;
+        f.scenarios.push_back(std::move(simulated));
+    }
     const bool fresh=age(asof,f.last_date)>=0&&age(asof,f.last_date)<=7;
     const bool price_consistent=std::abs(std::log(price/bars[count-1].close))<=std::log(1.20);
     const bool data_ok=actual_data&&fresh&&price_consistent&&f.fundamental_features>=1&&f.macro_features>=2&&f.current_features*10>=f.features*7;
     const bool statistical=val.target_specific&&val.n>=20&&val.windows>=3&&f.skill>=.02&&f.direction_accuracy>=.50;
-    const bool economic=val.trades>=3&&val.trade_mean>0&&val.trade_win_rate>=.52;
-    f.validated=data_ok&&f.direct&&statistical&&economic;
+    const bool economic=val.trades>=3&&val.trade_mean>0&&val.trade_win_rate>=.52&&f.heldout_win_lower>=.5;
+    f.validated=data_ok&&f.direct&&statistical&&economic&&!f.regime_outside;
     if(!actual_data)f.reason="Synthetic demonstration data; no live trade assessment";
     else if(!fresh)f.reason="Local price history is stale relative to the requested analysis date";
     else if(!price_consistent)f.reason="Local close differs materially from the official reference price; check corporate-action adjustments";
     else if(!f.direct)f.reason="Requested horizon lacks mature independent outcomes; short-horizon projection only";
     else if(!data_ok)f.reason="Missing learned business/fundamental or macro factors; technical-only evidence is insufficient";
+    else if(f.regime_outside)f.reason="Current market or macro regime lies outside the fitted historical feature range";
     else if(!statistical)f.reason="Purged walk-forward evidence did not satisfy the minimum skill and independent-period gates";
-    else if(!economic)f.reason="Independent held-out cost-clearing signals lack sufficient positive net performance";
-    else {const auto& base=f.scenarios.front();const double limit=sessions<=42?-.30:-.50;const double odds=1-base.loss_chance;if(base.median>0&&base.average>0&&odds>=.52&&base.low>=limit&&base.tail_loss>=limit){f.decision="CONSIDER ENTRY";f.reason="Passed aggressive return, cost-adjusted evidence and downside gates on the validated horizon";}else{f.decision="PASS";f.reason="Validated model did not pass the aggressive return / downside criteria";}}
+    else if(!economic)f.reason="Independent held-out cost-clearing signals lack sufficient positive net performance or win-rate confidence";
+    else if(f.risk_off){f.decision="PASS";f.reason="Confirmed declining or abruptly deteriorating market trend blocks a new long-only entry";}
+    else if(sessions>42&&(!f.short_confirmation_ready||f.short_confirmation<.5)){f.decision="PASS";f.reason="Recent 21-session cost-aware classifier does not confirm the long-horizon entry";}
+    else {
+        const auto& base=f.scenarios.front();
+        const double limit=sessions<=42?-.30:-.50;const double odds=1-base.loss_chance;
+        if(base.median>0&&base.average>0&&odds>=.52&&base.low>=limit&&base.tail_loss>=limit&&f.risk_off_tail_loss>=limit){f.decision="CONSIDER ENTRY";f.reason="Passed cost-adjusted evidence, current regime and stressed downside gates on the validated horizon";}
+        else{f.decision="PASS";f.reason="Validated model did not pass the aggressive return / stressed downside criteria";}
+    }
     return f;
 }
 }
