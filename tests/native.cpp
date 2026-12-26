@@ -5,6 +5,9 @@
 #include "../src/scenario.hpp"
 
 int main() {
+    const char* configured_paths=std::getenv("MC_PATHS");
+    const int model_paths=configured_paths?std::stoi(configured_paths):500;
+    assert(model_paths>=100&&model_paths<=50000);
     assert(scenario::parse_holding_period("2m","SHORT")==42);
     assert(scenario::parse_holding_period("5 years","LONG")==1260);
     bool invalidHorizon=false;
@@ -16,11 +19,42 @@ int main() {
     mc.stop_loss=0.05;
     const auto gap=scenario::simulate(mc,{"gap",0,0,0,-0.10});
     assert(std::abs(gap.median+1000)<1e-6 && gap.stop_probability==1 && gap.drawdown_probability>0.99);
-    mc.stop_loss=0;mc.annual_volatility=0.3;mc.paths=1000;
+    mc.stop_loss=0;mc.annual_volatility=0.3;mc.paths=std::max(1000,model_paths);
     const auto run1=scenario::run(mc),run2=scenario::run(mc);
     assert(run1.size()==7 && run2.size()==7);
     for(std::size_t i=0;i<run1.size();++i){const auto& r=run1[i];assert(r.p05<=r.median&&r.median<=r.p95&&r.tail_mean<=r.p05&&r.loss_probability_low<=r.loss_probability&&r.loss_probability_high>=r.loss_probability);assert(r.median==run2[i].median&&r.tail_mean==run2[i].tail_mean);}
     assert(run1[1].median<run1[0].median&&run1[2].median>run1[0].median);
+    // Synthetic data only: learn a horizon, preserve chronology and exercise conditional stress tests.
+    const auto model_history=get_history(Account{},"demo");
+    const auto& model_bars=model_history.at("TCS");
+    std::vector<factor::Point> model_points;
+    for(std::size_t i=0;i<model_bars.size();i+=5){
+        const auto& date=model_bars[i].date;
+        for(const auto& [ticker,bars]:model_history)if(ticker!="NIFTY"){
+            model_points.push_back({ticker,date,"revenue_qoq",std::sin(i*.025)});
+            model_points.push_back({ticker,date,"net_margin",.15+.03*std::cos(i*.025)});
+        }
+        model_points.push_back({"GLOBAL",date,"repo_rate",5.0+std::sin(i*.02)});
+        model_points.push_back({"GLOBAL",date,"fed_rate",3.0+std::cos(i*.02)});
+        model_points.push_back({"GLOBAL",date,"gold_usd",1700.0+static_cast<double>(i)});
+    }
+    const auto forecast=factor::forecast(model_history,model_points,"TCS",model_bars.back().date,21,model_bars.back().close,20,false,"synthetic",model_paths);
+    assert(forecast.fitted && forecast.direct && !forecast.validated && forecast.decision=="WAIT");
+    assert(forecast.training_rows>100 && forecast.validation_rows>10 && forecast.fundamental_features>=1 && forecast.macro_features>=2);
+    assert(forecast.scenarios.size()==7);
+    for(const auto& s:forecast.scenarios)assert(s.worst<=s.low&&s.low<=s.median&&s.median<=s.high&&s.high<=s.best&&s.loss_chance>=0&&s.loss_chance<=1&&s.adverse10<=0);
+    auto future=model_points;future.push_back({"TCS","2099-01-01","revenue_qoq",99});
+    const auto no_leak=factor::forecast(model_history,future,"TCS",model_bars.back().date,21,model_bars.back().close,20,false,"synthetic",model_paths);
+    assert(no_leak.scenarios.front().median==forecast.scenarios.front().median);
+    const auto long_term=factor::forecast(model_history,model_points,"TCS",model_bars.back().date,1260,model_bars.back().close,20,false,"synthetic",model_paths);
+    assert(long_term.fitted&&!long_term.direct&&long_term.modeled_sessions==21&&long_term.decision=="WAIT");
+    assert(!factor::forecast({}, {}, "TCS", "2026-12-26", 21, 100, 20, true, "empty", 500).fitted);
+    {
+        fs::create_directories("data");std::ofstream journal("data/ml_paper.csv");
+        journal<<"symbol,signal_date,sessions,decision,p05,median,p95,profit_probability,cost_fraction\nTCS,"<<model_bars[500].date<<",21,ENTRY,-1,0,10,0.6,0.002\n";
+    }
+    std::ostringstream paper;analysis::paper_results(model_history,paper);
+    assert(paper.str().find("mature 1 | simulated entries 1")!=std::string::npos);
     fs::create_directories("bhavcopy-fixture");
     {
         std::ofstream udf("bhavcopy-fixture/current.csv");

@@ -18,9 +18,9 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Build C++ Engine
+      - name: Check C++ compiler
         shell: cmd
-        run: build.cmd
+        run: g++ --version
 
       - name: Run Full Tests & Simulation
         shell: cmd

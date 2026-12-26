@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { mkdir, writeFile, rename, readFile } from 'node:fs/promises';
-import { makeDossier, importFiling } from './analysis_data.mjs';
+import { makeDossier, importFiling, importTrainingFilings } from './analysis_data.mjs';
+import { refreshMacro } from './macro_data.mjs';
 
 const endpoints = {
   live: 'https://mcp.nseindia.in/cmmkt/mcp',
@@ -349,6 +350,8 @@ async function main() {
     await makeDossier(query,duration,id,{live:new NseMcp(endpoints.live),eod:new NseMcp(endpoints.eod)},fetchHeadlines);
   }
   else if (command === 'filing-import') await importFiling(symbol(args[0]),args[1]);
+  else if (command === 'macro-refresh') await refreshMacro();
+  else if (command === 'ml-filings') await importTrainingFilings(args[0]);
   else if (command === 'feed') await syncFeed(args);
   else throw new Error('Use market, nse, research or news');
 }

@@ -87,6 +87,13 @@ $prior=@($contexts.Keys | Where-Object {
     return [math]::Abs(($ps-$start.AddYears(-1)).TotalDays) -le 3 -and [math]::Abs(($pe-$end.AddYears(-1)).TotalDays) -le 3
 })
 $priorId=if($prior.Count -eq 1){$prior[0]}else{''}
+$previousQuarter=@($contexts.Keys | Where-Object {
+    $x=$contexts[$_]
+    if (-not $x.start -or -not $x.end -or ($end-$start).Days -lt 75 -or ($end-$start).Days -gt 105) { return $false }
+    try { $ps=[datetime]::ParseExact($x.start,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture);$pe=[datetime]::ParseExact($x.end,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture) } catch { return $false }
+    return ($start-$pe).Days -eq 1 -and ($pe-$ps).Days -ge 75 -and ($pe-$ps).Days -le 105
+})
+$previousQuarterId=if($previousQuarter.Count -eq 1){$previousQuarter[0]}else{''}
 $profitName=if($null -ne (Get-Numeric @('ProfitLossForPeriod') $id)){'ProfitLossForPeriod'}else{'ProfitOrLossAttributableToOwnersOfParent'}
 $epsName=if($null -ne (Get-Numeric @('BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations') $id 'INRPerShare')){'BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations'}else{'BasicEarningsLossPerShareFromContinuingOperations'}
 $output=[ordered]@{
@@ -105,5 +112,9 @@ $output=[ordered]@{
     borrowCurrent=Get-Numeric @('BorrowingsCurrent') $balanceId; borrowNoncurrent=Get-Numeric @('BorrowingsNoncurrent') $balanceId
     priorRevenue=Get-Numeric @('RevenueFromOperations') $priorId; priorProfit=Get-Numeric @($profitName) $priorId
     priorEnd=if($priorId){$contexts[$priorId].end}else{$null}
+    previousQuarterRevenue=Get-Numeric @('RevenueFromOperations') $previousQuarterId
+    previousQuarterProfit=Get-Numeric @($profitName) $previousQuarterId
+    materials=Get-Numeric @('CostOfMaterialsConsumed') $id
+    previousQuarterMaterials=Get-Numeric @('CostOfMaterialsConsumed') $previousQuarterId
 }
 $output | ConvertTo-Json -Compress -Depth 4

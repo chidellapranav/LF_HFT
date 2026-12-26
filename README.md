@@ -2,7 +2,59 @@
 
 Local CMD equity research and quantitative paper-trading terminal for Indian cash equities. C++20 implements the market simulator, statistical model, position sizing, risk checks, accounting and order journal. A Node.js 20 adapter handles HTTPS, official NSE MCP negotiation and news research.
 
-## Guided stock analysis (start here)
+## ML investment wizard (start here)
+
+```bat
+build.cmd
+lfhft.cmd wizard
+```
+
+Enter the NSE symbol or company name and the holding period. Examples:
+
+```bat
+lfhft.cmd wizard TCS 1m
+lfhft.cmd wizard "Tata Consultancy Services" 5y
+```
+
+The wizard uses cash-equity ownership, estimated round-trip execution costs and an aggressive risk policy. It refreshes official company/market research and macroeconomic series, fits a horizon-specific model against local permitted training data, validates it chronologically and runs 10,000 Monte Carlo paths for each of seven conditional factor scenarios. A single timestamped report includes a WAIT, PASS or CONSIDER ENTRY assessment for paper trading, expected value, median, 5th/95th percentile outcomes, sampled extremes, loss odds, downside review level and upside target levels. A price percentile is a conditional model output; the absolute worst potential equity outcome is loss of the entire investment.
+
+### Mathematical model
+
+At each completed trading close, the feature vector combines momentum, trend, volatility, volume, drawdown, cross-sectional market momentum, cyclical calendar terms, dated fundamental measures and macro factors. Examples include QoQ/YoY growth, margin, debt/equity, cash-flow margin, order-book growth and coverage, input costs, exporter exposure, capacity utilization and sector cycle. RBI/Fed rate levels and changes, metal/energy/gold prices, USD/INR and scheduled policy meetings provide the external factors. Interactions include debt × rate changes, raw-material share × oil changes, and export share × FX changes.
+
+The supervised target is `log(close at horizon / next-session open)`. Ridge regression learns standardized factor weights; boosted regression stumps capture non-linear effects. Inner chronological validation chooses regularization and ensemble blend. Outer walk-forward folds purge training labels overlapping the test period, benchmark predictions against the historical mean and produce residuals and observed adverse excursions for simulation. Only sufficiently covered, varying features are learned. Missing observations use the training feature center internally and are reported as data gaps.
+
+The Monte Carlo engine resamples held-out volatility-scaled residuals and adverse excursions under baseline, business upside, business deterioration, rate tightening, raw-material squeeze, risk-off/weak rupee and high-uncertainty scenarios. Long horizons without enough mature outcomes use a 21-session projection with decaying expected return. A projection cannot qualify for a paper-entry signal. Longer holding periods also expose valuation and regime uncertainty, and one year of history cannot validate a five-year prediction.
+
+The default aggressive gates require a fresh price history, current official financial coverage, learned fundamental and macro factors, at least 70% current learned-feature coverage, at least 20 held-out ticker observations and three non-overlapping test windows, at least 2% error improvement over baseline and at least 50% directional accuracy. A qualifying paper-entry assessment additionally requires positive mean and median modeled returns, at least 52% profitable paths and a 5th-percentile return no worse than -30% for up to two months or -50% for longer periods. These are explicit research rules. Walk-forward evidence and simulated probabilities can still be wrong. No real broker orders are placed.
+
+### Prepare the training data once
+
+The official NSE MCP is used for informational research; its published usage statement excludes model training. The wizard learns actual equity weights from a locally authorized, corporate-action-adjusted daily dataset. Obtain historical OHLCV for a diverse universe including the desired scrip, then import a normalized CSV:
+
+```bat
+lfhft.cmd ml-data "D:\Downloads\authorized-equity-history.csv"
+```
+
+Header: `symbol,date,open,high,low,close,volume`. Dates use `YYYY-MM-DD`, prices INR and volume shares. Use consistent adjusted OHLC and treatment of corporate actions, and include delisted securities when available to reduce survivorship bias. Imports copy unique observations to `data/ml_history.csv`; repeating one year does not add information and duplicate symbol/date rows are rejected. Update the file periodically with new genuine observations. A year is an initial short-horizon dataset; multiple market regimes and considerably more data are needed for longer-horizon validation.
+
+To supply fundamentals with actual information-availability dates, either use `lfhft.cmd ml-factors "D:\Downloads\company-factors.csv"` or derive quarterly features from local authorized XBRL filings:
+
+```bat
+node src/bridge.mjs ml-filings "D:\Downloads\filings-manifest.json"
+```
+
+The JSON manifest is an array of entries such as `{"symbol":"TCS","available_date":"2026-10-15","file":"tcs-quarter.xml"}` (example only; use the actual date when information was first usable by the model, including publication timing). The file paths are relative to the manifest. Use one consistent reporting scope per issuer. Optional `factors` objects may supply independently verified `orderbook_qoq`, `orderbook_to_revenue`, `raw_material_cost_qoq`, `raw_material_share`, `export_share`, `capacity_utilization`, or `sector_cycle`. The adapter derives comparable revenue/profit growth, margins, leverage and materials metrics from fields actually reported in the filings. Both imports write `data/ml_factors.csv`.
+
+The factor CSV header is `symbol,available_date,factor,value`. Use decimal ratios (0.12 for 12%) for growth, margins, shares and utilization. Debt/equity and order-book/revenue are multiples. Supported company fields are `revenue_qoq`, `profit_qoq`, `revenue_yoy`, `profit_yoy`, `net_margin`, `debt_equity`, `cashflow_margin`, and the optional fields above. Supply true release dates, including revisions as later observations. Company-specific variables that are unavailable are omitted. A complete history of disclosures is needed to learn their impact across periods and stocks.
+
+The external factor cache refreshes automatically once daily, or run `lfhft.cmd macro-refresh`. Public sources are [BIS policy rates](https://data.bis.org/topics/CBPOL), [World Bank Pink Sheet commodity prices](https://www.worldbank.org/en/research/commodity-markets), and the Federal Reserve H.10 [USD/INR series via FRED](https://fred.stlouisfed.org/series/DEXINUS). Daily values receive a seven-day release lag, commodity months a 45-day lag from month start. These are conservative approximations using revised historical datasets. The bundled scheduled-meeting features use published RBI and Fed calendars through January/February 2027, with missing values outside their coverage. Failed refreshes retain dated cache files; old values age out of feature construction.
+
+Without a permitted equity dataset and enough dated internal and external evidence, the wizard shows WAIT and, where NSE provides verified volatility and price, a neutral illustrative distribution. The tests use synthetic stocks to exercise model fitting, leakage prevention and the simulation; those weights cannot qualify for paper-entry assessment.
+
+Once a model is fitted on authorized data and an official price is available, the wizard records the first prospective forecast for each scrip/date/horizon. Refresh `ml-data` as new trading sessions complete and run `lfhft.cmd ml-paper` to compare the recorded median and range with realized net returns from the next session's open through the chosen holding period. It reports forecast error, interval coverage, hypothetical entry win rate and mean return. These paper outcomes are evaluated per security; the existing paper portfolio engine continues to track positions and capital separately.
+
+## Guided stock analysis (manual assumptions)
 
 Open CMD in `D:\LF_HFT` and run:
 
@@ -222,3 +274,5 @@ test.cmd
 ```
 
 The native test checks paper fills, chronology, persisted accounting and the feed's freshness and repeated-session controls using synthetic data. The Node test checks MCP initialization, session headers, discovery, streaming JSON-RPC responses and failure detection. Both official NSE endpoints were independently queried during implementation. The external market-data execution path needs a user's entitled live feed for end-to-end market validation.
+
+The feature-branch CI workflow builds and tests on Windows, stages the launcher's `build/` and `src/` structure with the Windows runtime dependency when required, and smoke-tests the staged launcher. The nightly workflow runs the same regression suite with `MC_PATHS=10000` to exercise larger Monte Carlo samples. GitHub runs scheduled workflows from the default branch, so the nightly schedule becomes active there after the workflow is merged. Tagged builds can publish the tested release bundle.

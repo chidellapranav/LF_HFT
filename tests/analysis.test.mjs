@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import { resolveCompany, technicalIndicators, parseRss, parseFinancialFile } from '../src/analysis_data.mjs';
+import { mkdir, mkdtemp, writeFile, readFile } from 'node:fs/promises';
+import { resolveCompany, technicalIndicators, parseRss, parseFinancialFile, importTrainingFilings } from '../src/analysis_data.mjs';
+import { calendarRows, fxRows } from '../src/macro_data.mjs';
+
+test('Macro observations have conservative availability dates and calendar coverage is explicit',()=>{
+    assert.equal(fxRows('observation_date,DEXINUS\n2026-01-01,.\n2026-01-02,90.20\n'),'GLOBAL,2026-01-09,usd_inr,90.2\n');
+    const rows=calendarRows().trim().split('\n');
+    assert.ok(rows.includes('GLOBAL,2026-01-20,fed_meeting_30d,1'));
+    assert.ok(rows.includes('GLOBAL,2025-03-27,rbi_meeting_30d,1'));
+    assert.ok(!rows.some(r=>r.includes('2025-03-26,rbi_meeting_30d')));
+    assert.equal(new Set(rows.map(row=>row.split(',').slice(0,3).join(','))).size,rows.length);
+});
 
 test('NSE reference lookup never silently selects an ambiguous issuer',()=>{
     const csv='SYMBOL,NAME OF COMPANY,SERIES,ISIN NUMBER\nTCS,Tata Consultancy Services Limited,EQ,INE000000001\nTATAMOTORS,Tata Motors Limited,EQ,INE000000002\n';
@@ -38,4 +48,13 @@ test('XBRL parser verifies issuer, statement period, units and comparable contex
     const parsed=await parseFinancialFile(file,'TCS');
     assert.equal(parsed.scope,'Consolidated');assert.equal(parsed.days,365);assert.equal(parsed.profit,10000000);assert.equal(parsed.parentProfit,9500000);assert.equal(parsed.eps,20);assert.equal(parsed.priorRevenue,80000000);assert.equal(parsed.assets,300000000);assert.equal(parsed.borrowCurrent,null);
     await assert.rejects(parseFinancialFile(file,'INFY'),/No non-dimensional reporting context|Command failed/);
+    const quarter=xml.replaceAll('2025-04-01','2026-01-01').replaceAll('2024-04-01','2025-01-01');
+    await writeFile(`${directory}/quarter.xml`,quarter);
+    const manifest=`${directory}/manifest.json`;
+    await writeFile(manifest,JSON.stringify([{symbol:'TCS',available_date:'2026-04-15',file:'quarter.xml',factors:{orderbook_qoq:.2}}]));
+    await importTrainingFilings(manifest,directory);
+    const factors=await readFile(`${directory}/ml_factors.csv`,'utf8');
+    assert.ok(factors.includes('TCS,2026-04-15,net_margin,0.1'));
+    assert.ok(factors.includes('TCS,2026-04-15,orderbook_qoq,0.2'));
+    assert.ok(factors.includes('TCS,2026-04-15,revenue_yoy,0.25'));
 });

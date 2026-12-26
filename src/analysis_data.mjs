@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir, writeFile, unlink, stat } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile, unlink, stat, rename } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -79,6 +79,57 @@ export async function parseFinancialFile(file,symbol) {
     const report=JSON.parse(result.stdout.replace(/^\uFEFF/,''));
     if(report.symbol!==symbol||!report.end||!report.scope)throw new Error('Missing validated financial identity');
     return report;
+}
+
+// Build training features only from a user-supplied, dated local filing corpus.
+export async function importTrainingFilings(manifestPath,outputDirectory='data') {
+    const entries=JSON.parse(await readFile(manifestPath,'utf8'));
+    if(!Array.isArray(entries)||!entries.length)throw new Error('Expected an array of filing manifest entries');
+    const validated=[];
+    const directory=path.dirname(path.resolve(manifestPath));
+    for(const entry of entries){
+        const {symbol,available_date,file}=entry;
+        if(!tickerPattern.test(symbol||'')||!/^\d{4}-\d{2}-\d{2}$/.test(available_date||'')||!Number.isFinite(Date.parse(available_date))||new Date(available_date).toISOString().slice(0,10)!==available_date||available_date>today()||typeof file!=='string')throw new Error('Invalid filing manifest entry');
+        const source=path.resolve(directory,file);
+        const report=await parseFinancialFile(source,symbol);
+        if(available_date<=report.end)throw new Error(`Availability date must follow the reporting period for ${symbol}`);
+        validated.push({symbol,available_date,report,source,extra:entry.factors??{}});
+    }
+    validated.sort((a,b)=>a.available_date.localeCompare(b.available_date));
+    const seen=new Set(), scopes=new Map(), past=new Map();
+    const rows=['symbol,available_date,factor,value'];
+    const division=(a,b)=>finite(a)&&finite(b)&&b>0?a/b:null;
+    const growth=(a,b)=>{const v=division(a,b);return finite(v)?v-1:null;};
+    const extras=new Set(['orderbook_qoq','orderbook_to_revenue','raw_material_cost_qoq','raw_material_share','export_share','capacity_utilization','sector_cycle']);
+    for(const item of validated){
+        const {symbol,available_date,report:r,extra}=item;
+        const key=`${symbol},${available_date}`;
+        if(seen.has(key))throw new Error(`Duplicate availability date for ${symbol}`);seen.add(key);
+        if(scopes.has(symbol)&&scopes.get(symbol)!==r.scope)throw new Error(`Mixed reporting scope for ${symbol}`);scopes.set(symbol,r.scope);
+        if(r.days<76||r.days>106)continue;
+        const previous=(past.get(symbol)||[]).filter(p=>Date.parse(r.start)-Date.parse(p.end)===86400000&&p.profitMetric===r.profitMetric).at(-1);
+        const values={revenue_qoq:growth(r.revenue,r.previousQuarterRevenue??previous?.revenue),profit_qoq:growth(r.profit,r.previousQuarterProfit??previous?.profit),revenue_yoy:growth(r.revenue,r.priorRevenue),profit_yoy:growth(r.profit,r.priorProfit),net_margin:division(r.profit,r.revenue),cashflow_margin:division(r.operatingCash,r.revenue),debt_equity:finite(r.borrowCurrent)&&finite(r.borrowNoncurrent)?division(r.borrowCurrent+r.borrowNoncurrent,r.equity):null,raw_material_share:division(r.materials,r.revenue),raw_material_cost_qoq:growth(r.materials,r.previousQuarterMaterials??previous?.materials)};
+        for(const [name,value] of Object.entries(extra)){
+            if(!extras.has(name)||!finite(value))throw new Error(`Invalid supplemental factor ${name} for ${symbol}`);
+            values[name]=value;
+        }
+        for(const [name,value] of Object.entries(values))if(finite(value))rows.push(`${key},${name},${value}`);
+        past.set(symbol,[...(past.get(symbol)||[]),r]);
+    }
+    if(rows.length===1)throw new Error('No usable comparable quarterly financial factors');
+    await mkdir(outputDirectory,{recursive:true});
+    const filingDirectory=path.join(outputDirectory,'filings');
+    await mkdir(filingDirectory,{recursive:true});
+    for(const {symbol,source} of validated){
+        const xml=await readFile(source);
+        const key=createHash('sha256').update(xml).digest('hex').slice(0,16);
+        const target=path.join(filingDirectory,`${symbol}-ml-${key}.xml`);
+        try{await writeFile(target,xml,{flag:'wx'});await writeFile(`${target}.source`,source,{flag:'wx'});}catch(error){if(error.code!=='EEXIST')throw error;}
+    }
+    const target=path.join(outputDirectory,'ml_factors.csv');
+    await writeFile(target+'.tmp',rows.join('\n')+'\n');
+    await rename(target+'.tmp',target);
+    console.log(`Imported ${rows.length-1} measured point-in-time factors from ${validated.length} verified local filings.`);
 }
 async function parseRemoteFiling(url,symbol,transport) {
     if(!isOfficialFiling(url))throw new Error('Use an official NSE XBRL document URL');
@@ -170,6 +221,7 @@ function appendFinancial(lines,filings,price) {
         const epsLabel=f.epsMetric==='BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations'?'Reported period basic EPS (total)':'Reported period basic EPS (continuing)';
         for(const [label,value] of [['Revenue from operations',crore(f.revenue)],[profitLabel,crore(f.profit)],['Year-over-year comparable revenue growth',signed(growth(f.revenue,f.priorRevenue))],['Year-over-year comparable profit growth',signed(growth(f.profit,f.priorProfit))],['Profit / revenue (reported basis)',pct(finite(ratio(f.profit,f.revenue))?ratio(f.profit,f.revenue)*100:null)],['Operating cash flow',crore(f.operatingCash)],[epsLabel,finite(f.eps)?`INR ${n(f.eps)}`:'Unavailable'],['Total assets',crore(f.assets)],['Total liabilities',crore(f.liabilities)],['Reported equity',crore(f.equity)],['Cash and equivalents',crore(f.cash)],['Current ratio',n(ratio(f.currentAssets,f.currentLiabilities))],['Borrowings / equity',n(finite(f.borrowCurrent)&&finite(f.borrowNoncurrent)?ratio(f.borrowCurrent+f.borrowNoncurrent,f.equity):null)]])lines.push(`  ${label.padEnd(44)} ${value}`);
         if(finite(f.profit)&&finite(f.operatingCash)&&f.profit>0&&f.operatingCash<0)lines.push('  Review: positive reported profit but negative operating cash flow during this period.');
+        lines.push(`  Quarter-over-quarter comparable revenue growth ${signed(growth(f.revenue,f.previousQuarterRevenue))}`,`  Quarter-over-quarter comparable profit growth ${signed(growth(f.profit,f.previousQuarterProfit))}`,`  Materials consumed / operating revenue ${pct(finite(ratio(f.materials,f.revenue))?ratio(f.materials,f.revenue)*100:null)}`);
         if(finite(f.parentProfit))lines.push(`  Profit attributable to parent shareholders: ${crore(f.parentProfit)}`);
         if(finite(f.minorityProfit))lines.push(`  Profit attributable to minority shareholders: ${crore(f.minorityProfit)}`);
         if(f.profitMetric==='ProfitLossForPeriod'&&finite(f.profit)&&finite(f.parentProfit)&&finite(f.minorityProfit)&&Math.abs(f.profit-f.parentProfit-f.minorityProfit)>Math.max(1000,Math.abs(f.profit)*0.01))lines.push('  DATA QUALITY: total profit and reported shareholder attribution do not reconcile; inspect the underlying revised filing.');

@@ -12,7 +12,7 @@ on:
       - main
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # ==========================================
@@ -30,24 +30,33 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Build C++ Engine
+      - name: Check C++ compiler
         shell: cmd
-        run: build.cmd
+        run: g++ --version
 
       - name: Run Native, Analysis & MCP Tests
         shell: cmd
         env:
           CI: true
-          MC_SEED: 42
           MC_PATHS: 500
         run: test.cmd
 
       - name: Stage Distributable Files
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item lfhft.cmd, src\*.mjs, src\*.ps1 -Destination dist\
-          Get-ChildItem -Filter *.exe -Recurse | Copy-Item -Destination dist\
+          New-Item -ItemType Directory -Force -Path dist\build, dist\src | Out-Null
+          Copy-Item lfhft.cmd, README.md -Destination dist\
+          Copy-Item build\lfhft.exe -Destination dist\build\
+          Copy-Item src\*.mjs, src\*.ps1 -Destination dist\src\
+          $compilerBin = Split-Path (Get-Command g++).Source
+          $imports = & objdump -p build\lfhft.exe
+          if ($imports -match 'DLL Name: libwinpthread-1.dll') {
+            Copy-Item (Join-Path $compilerBin 'libwinpthread-1.dll') -Destination dist\build\
+          }
+
+      - name: Smoke test packaged launcher
+        shell: cmd
+        run: dist\lfhft.cmd ml-paper
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v7
@@ -63,6 +72,8 @@ jobs:
     needs: ci-build-and-test
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Download Verified Build

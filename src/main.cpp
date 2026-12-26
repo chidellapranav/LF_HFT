@@ -16,6 +16,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <windows.h>
 
 namespace fs = std::filesystem;
@@ -561,6 +562,12 @@ void help() {
     std::cout << "\n  LF / HFT   |   INDIA EQUITY RESEARCH TERMINAL\n"
               << "  Daily statistical signals, native C++ paper engine, INR accounting\n\n"
               << "  analyze                   Guided stock research and Monte Carlo scenarios\n"
+              << "  wizard                    ML investment wizard (symbol + holding period)\n"
+              << "  wizard TCS 1m             Fit, validate and simulate a one-month cash-equity trade\n"
+              << "  ml-data \"FILE.csv\"        Copy authorized adjusted OHLCV training history locally\n"
+              << "  ml-factors \"FILE.csv\"     Copy dated company and macro training factors locally\n"
+              << "  macro-refresh             Refresh official macroeconomic training series\n"
+              << "  ml-paper                  Review prospective wizard paper forecasts and matured outcomes\n"
               << "  analyze TCS SHORT 1m 100000  Quick one-month investment analysis\n"
               << "  filing SYMBOL              Import an official XBRL financial statement\n"
               << "  status                    Account and watchlist\n"
@@ -678,6 +685,37 @@ int main(int argc,char** argv) {
             if (command.empty()) return true;
             if (command == "help") help();
             else if (command == "status") status(account,mode);
+            else if (command == "wizard") {
+                std::vector<std::string> args;while(input>>std::quoted(arg,'"','\0'))args.push_back(arg);
+                History history;std::string source;
+                if(fs::exists("data/ml_history.csv")){source="data/ml_history.csv";history=read_history(source);}
+                analysis::wizard(args,std::cin,bridge,account.settings.fee_bps+account.settings.slip_bps,history,source);
+            }
+            else if(command=="ml-data"||command=="ml-factors"){
+                std::string extra;input>>std::quoted(arg,'"','\0');
+                if(arg.empty()||input>>extra)throw std::runtime_error("Supply one authorized local CSV file");
+                const fs::path target=command=="ml-data"?"data/ml_history.csv":"data/ml_factors.csv";
+                if(command=="ml-data"){
+                    const auto data=read_history(arg);std::size_t rows=0;for(const auto& [symbol,bars]:data)rows+=bars.size();
+                    std::cout<<"Validated "<<rows<<" unique symbol/date observations across "<<data.size()<<" symbols.\n";
+                }else{
+                    const auto points=factor::read_points(arg);if(points.empty())throw std::runtime_error("No dated company factors in the file");
+                    std::set<std::tuple<std::string,std::string,std::string>> keys;
+                    for(const auto& p:points)if(!keys.emplace(p.symbol,p.date,p.name).second)throw std::runtime_error("Duplicate factor observation");
+                    std::cout<<"Validated "<<points.size()<<" dated factor observations.\n";
+                }
+                if(!fs::exists(target)||!fs::equivalent(arg,target)){
+                    const fs::path temporary=target.string()+".tmp";fs::copy_file(arg,temporary,fs::copy_options::overwrite_existing);fs::rename(temporary,target);
+                }
+                std::cout<<"Training data available at "<<fs::absolute(target).string()<<'\n';
+            }
+            else if(command=="macro-refresh"){
+                if(bridge({"macro-refresh"})!=0)throw std::runtime_error("Macro refresh failed");
+            }
+            else if(command=="ml-paper"){
+                History history;if(fs::exists("data/ml_history.csv"))history=read_history("data/ml_history.csv");
+                analysis::paper_results(history,std::cout);
+            }
             else if (command == "analyze" || command == "analyse" || command == "filing") {
                 std::vector<std::string> args; while(input>>std::quoted(arg,'"','\0'))args.push_back(arg);
                 if(command=="filing")analysis::import_filing(args,std::cin,bridge);
