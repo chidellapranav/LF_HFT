@@ -33,7 +33,7 @@ std::string iso(std::chrono::sys_days day) {
     return out.str();
 }
 
-Dataset market(const std::string& regime, unsigned seed) {
+Dataset market(const std::string& regime, unsigned seed,int count=sessions,int evaluation_start=440) {
     using namespace std::chrono;
     Dataset data;
     std::mt19937_64 random(seed);
@@ -42,11 +42,12 @@ Dataset market(const std::string& regime, unsigned seed) {
     std::vector<double> business(symbols.size());
     double gold=1800, oil=80, copper=8500, fx=75;
     sys_days date = year{2020}/1/1;
-    for (int i=0; i<sessions; ++date) {
+    for (int i=0; i<count; ++date) {
         const weekday wd{date};
         if (wd == Saturday || wd == Sunday) continue;
         const std::string day=iso(date);
-        const bool evaluation=i>=440;
+        const bool evaluation=i>=evaluation_start;
+        const int evaluation_day=i-evaluation_start;
         const double cycle=std::sin(i/40.0);
         double drift=.0003 + .0008*cycle, volatility=.009, gap=0;
         double repo=5+.75*std::sin(i/105.0), fed=3+.8*std::cos(i/130.0);
@@ -56,8 +57,8 @@ Dataset market(const std::string& regime, unsigned seed) {
             if(regime=="sideways") drift=-.0009*cycle;
             if(regime=="volatile") volatility=.028;
             if(regime=="crash") {
-                if(i==500||i==730||i==910) gap=-.22;
-                if((i>=500&&i<535)||(i>=730&&i<765)||(i>=910&&i<945)) {drift=-.002;volatility=.025;}
+                if(evaluation_day==60||evaluation_day==290||evaluation_day==470) gap=-.22;
+                if((evaluation_day>=60&&evaluation_day<95)||(evaluation_day>=290&&evaluation_day<325)||(evaluation_day>=470&&evaluation_day<505)) {drift=-.002;volatility=.025;}
             }
             if(regime=="macro") {repo+=1.8;fed+=1.2;drift-=.0007;volatility=.017;}
             if(regime=="liquidity") volatility=.018;
@@ -95,13 +96,15 @@ struct Trade {
     unsigned seed;
     std::string symbol, signal, entry, exit;
     double open, close, pnl, forecast, cost;
+    double profit_probability=0, p05=0, p95=0, heldout_win_rate=0;
+    bool wizard=false;
 };
 struct Group {
     std::string model;
     int horizon;
     int considered=0, waits=0, passes=0, fit_failures=0;
-    int fitted=0;
-    double total_ms=0, skill=0, direction_accuracy=0;
+    int fitted=0,economic_decisions=0;
+    double total_ms=0, skill=0, direction_accuracy=0, economic_mean=0, economic_win_rate=0, economic_signals=0;
     std::vector<Trade> trades;
     std::map<std::string,int> reasons;
     Group(std::string name,int hold):model(std::move(name)),horizon(hold){}
@@ -133,18 +136,19 @@ bool report(const fs::path& output,const std::string& regime,const std::string& 
         <<"Elapsed seconds: "<<elapsed<<" | Completed: "<<(finished?"yes":"no")<<"\n\n";
     summary<<"Integrity checks: "<<(finished&&errors.empty()?"PASS":"INCOMPLETE/FAIL")<<" (future-price and factor isolation, synthetic-data gate, missing-fundamental gate, stale-price gate, five-year projection gate, distribution invariants, benchmark boundary).\n\n";
     losses<<"# Failed trades — "<<regime<<"\n\nMain commit: `"<<revision<<"`\n\nSynthetic paper trades with negative net returns.\n\n"
-          <<"| Model | Holding sessions | Seed | Symbol | Signal | Entry date | Exit date | Entry | Exit | Net return | Cost/side |\n|---|---:|---:|---|---|---|---|---:|---:|---:|---:|\n";
+          <<"| Model | Holding sessions | Seed | Symbol | Signal | Entry date | Exit date | Entry | Exit | Net return | Cost/side | Predicted profit score | Predicted median | Held-out win rate |\n|---|---:|---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|\n";
     bool passed=finished&&errors.empty();
-    std::size_t loss_count=0;
+    std::size_t loss_count=0,total_trades=0,passed_batches=0,failed_batches=0;
     for(const auto& group:groups) {
         const auto n=group.trades.size();
+        total_trades+=n;
         const auto negative=std::count_if(group.trades.begin(),group.trades.end(),[](const Trade& t){return t.pnl<0;});
         const double total=std::accumulate(group.trades.begin(),group.trades.end(),0.0,[](double sum,const Trade& t){return sum+t.pnl;});
         bool group_pass=n>=10&&negative==0&&group.fit_failures==0;
         summary<<"## "<<group.model<<" / "<<group.horizon<<" sessions\n\n"
                <<"Candidates: "<<group.considered<<" | Completed: "<<n<<" | WAIT/HOLD: "<<group.waits<<" | PASS/SELL: "<<group.passes<<" | Fit failures: "<<group.fit_failures<<" | Losses: "<<negative<<" | Mean net return: "<<(n?percent(total/n):"N/A")<<"\n\n"
                <<"Mean decision time (ms): "<<(group.considered?group.total_ms/group.considered:0)<<" | Fitted decisions: "<<group.fitted<<"\n\n";
-        if(group.model=="Wizard factor ML"&&group.fitted)summary<<"Mean held-out skill over baseline: "<<percent(group.skill/group.fitted)<<" | Mean held-out direction accuracy: "<<percent(group.direction_accuracy/group.fitted)<<"\n\n";
+        if(group.model=="Wizard factor ML"&&group.fitted)summary<<"Mean held-out skill over baseline: "<<percent(group.skill/group.fitted)<<" | Mean held-out direction accuracy: "<<percent(group.direction_accuracy/group.fitted)<<" | Mean independent cost-clearing signals: "<<group.economic_signals/group.fitted<<" | Decisions with economic evidence: "<<group.economic_decisions<<" | Mean held-out net return: "<<(group.economic_decisions?percent(group.economic_mean/group.economic_decisions):"N/A")<<" | Mean held-out net-win frequency: "<<(group.economic_decisions?percent(group.economic_win_rate/group.economic_decisions):"N/A")<<"\n\n";
         summary
                <<"| Batch | Trades | Average net return | Losses | Benchmark |\n|---:|---:|---:|---:|---|\n";
         for(std::size_t start=0;start<n;start+=10) {
@@ -154,26 +158,31 @@ bool report(const fs::path& output,const std::string& regime,const std::string& 
             const double mean=std::accumulate(first,last,0.0,[](double sum,const Trade& t){return sum+t.pnl;})/count;
             const auto batch_losses=std::count_if(first,last,[](const Trade& t){return t.pnl<0;});
             const bool meets=batch_pass(mean,batch_losses);
-            if(count==10&&!meets)group_pass=false;
+            if(count==10){if(meets)++passed_batches;else{++failed_batches;group_pass=false;}}
             summary<<"| "<<(start/10+1)<<" | "<<count<<" | "<<percent(mean)<<" | "<<batch_losses<<" | "<<(count<10?"INCOMPLETE":meets?"PASS":"FAIL")<<" |\n";
         }
         if(n<10)summary<<"\n**INSUFFICIENT:** fewer than ten completed trades.\n";
+        for(const bool fresh:{false,true}){
+            std::size_t cohort_count=0,cohort_losses=0;double cohort_total=0;
+            for(const auto& t:group.trades)if((t.seed>=20261226u+104729u*6)==fresh){++cohort_count;cohort_losses+=t.pnl<0;cohort_total+=t.pnl;}
+            summary<<"\n"<<(fresh?"Fresh seed cohort":"Original seed cohort")<<": "<<cohort_count<<" trades | "<<cohort_losses<<" losses | mean net return "<<(cohort_count?percent(cohort_total/cohort_count):"N/A")<<".\n";
+        }
         summary<<"\nGroup status: **"<<(group_pass?"PASS":"FAIL")<<"**\n\n";
         for(const auto& [reason,count]:group.reasons)summary<<"- "<<count<<" × "<<reason<<'\n';
-        summary<<"\n| Seed | Symbol | Signal | Entry date | Exit date | Net return | Signal estimate* | Trade result |\n|---:|---|---|---|---|---:|---:|---|\n";
+        summary<<"\n| Seed | Symbol | Signal | Entry date | Exit date | Net return | Predicted median | Profit score | P05 | P95 | Trade result |\n|---:|---|---|---|---|---:|---:|---:|---:|---:|---|\n";
         for(const auto& t:group.trades) {
-            summary<<"| "<<t.seed<<" | "<<t.symbol<<" | "<<t.signal<<" | "<<t.entry<<" | "<<t.exit<<" | "<<percent(t.pnl)<<" | "<<percent(t.forecast)<<" | "<<(t.pnl<0?"FAIL":"PASS")<<" |\n";
+            summary<<"| "<<t.seed<<" | "<<t.symbol<<" | "<<t.signal<<" | "<<t.entry<<" | "<<t.exit<<" | "<<percent(t.pnl)<<" | "<<(t.wizard?percent(t.forecast):"N/A")<<" | "<<percent(t.profit_probability)<<" | "<<(t.wizard?percent(t.p05):"N/A")<<" | "<<(t.wizard?percent(t.p95):"N/A")<<" | "<<(t.pnl<0?"FAIL":"PASS")<<" |\n";
             if(t.pnl<0) {
                 ++loss_count;
-                losses<<"| "<<group.model<<" | "<<group.horizon<<" | "<<t.seed<<" | "<<t.symbol<<" | "<<t.signal<<" | "<<t.entry<<" | "<<t.exit<<" | "<<std::setprecision(8)<<t.open<<" | "<<t.close<<" | "<<percent(t.pnl)<<" | "<<percent(t.cost)<<" |\n";
+                losses<<"| "<<group.model<<" | "<<group.horizon<<" | "<<t.seed<<" | "<<t.symbol<<" | "<<t.signal<<" | "<<t.entry<<" | "<<t.exit<<" | "<<std::setprecision(8)<<t.open<<" | "<<t.close<<" | "<<percent(t.pnl)<<" | "<<percent(t.cost)<<" | "<<percent(t.profit_probability)<<" | "<<(t.wizard?percent(t.forecast):"N/A")<<" | "<<(t.wizard?percent(t.heldout_win_rate):"N/A")<<" |\n";
             }
         }
-        summary<<"\n* Wizard median net return; legacy model upward-direction probability.\n\n";
+        summary<<"\nProfit score is the wizard's simulated net-profit probability or the technical classifier's net-profit score.\n\n";
         passed=passed&&group_pass;
     }
     losses<<"\n**Total failed trades: "<<loss_count<<"**\n";
     for(const auto& error:errors)summary<<"- ERROR: "<<error<<'\n';
-    summary<<"\n## Overall result: "<<(passed?"PASS":"FAIL")<<"\n";
+    summary<<"\nTotal completed trades: "<<total_trades<<" | Losing trades: "<<loss_count<<" | Passed 10-trade batches: "<<passed_batches<<" | Failed 10-trade batches: "<<failed_batches<<"\n\n## Overall result: "<<(passed?"PASS":"FAIL")<<"\n";
     return passed;
 }
 
@@ -184,7 +193,7 @@ void verify_forecast(const factor::Forecast& f) {
         if(!std::isfinite(s.average)||!std::isfinite(s.low)||!std::isfinite(s.high)||!std::isfinite(s.median)||!std::isfinite(s.loss_chance)||s.worst>s.low||s.low>s.median||s.median>s.high||s.high>s.best||s.loss_chance<0||s.loss_chance>1||s.tail_loss>s.low+1e-10||s.adverse10>0)
             throw std::runtime_error("Invalid Monte Carlo ordering, loss probability or tail risk");
     }
-    if(f.decision=="CONSIDER ENTRY"&&!f.validated)throw std::runtime_error("Entry escaped validation gate");
+    if(f.decision=="CONSIDER ENTRY"&&(!f.validated||f.independent_entry_signals<3||f.heldout_trade_mean<=0||f.heldout_trade_win_rate<.52||f.scenarios.front().tail_loss<(f.requested_sessions<=42?-.30:-.50)))throw std::runtime_error("Entry escaped the economic or downside validation gate");
 }
 }
 
@@ -198,7 +207,7 @@ int main(int argc,char** argv) {
     const auto started=std::chrono::steady_clock::now();
     const auto elapsed=[&]{return static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now()-started).count());};
     std::vector<Group> groups;
-    for(int hold:{5,21,42,126}){groups.emplace_back("Wizard factor ML",hold);groups.emplace_back("Legacy quant signal",hold);}
+    for(int hold:{5,21,42,126}){groups.emplace_back("Wizard factor ML",hold);groups.emplace_back("Technical horizon baseline",hold);}
     std::vector<std::string> errors;
     const double cost_bps=regime=="liquidity"?100:regime=="volatile"?40:20;
     quant::Settings settings;settings.fee_bps=cost_bps*.6;settings.slip_bps=cost_bps*.4;
@@ -208,6 +217,8 @@ int main(int argc,char** argv) {
         for(int seed_index=0;seed_index<seeds;++seed_index) {
             const unsigned seed=20261226u+104729u*static_cast<unsigned>(seed_index);
             const auto data=market(regime,seed);
+            // A six-month model needs enough mature, independent outer-fold observations.
+            const auto long_data=market(regime,seed,2300,1500);
             if(seed_index==0) {
                 const auto& bars=data.prices.at(symbols.front());
                 const auto long_projection=factor::forecast(data.prices,data.factors,symbols.front(),bars.back().date,1260,bars.back().close,cost_bps,true,"CI synthetic fixture",paths);
@@ -223,32 +234,37 @@ int main(int argc,char** argv) {
             for(std::size_t group_index=0;group_index<groups.size();group_index+=2) {
                 auto& wizard=groups[group_index];auto& legacy=groups[group_index+1];
                 const int hold=wizard.horizon;
+                const auto& fixture=hold>42?long_data:data;
+                const int evaluation_start=hold>42?1500:440;
+                const int count=static_cast<int>(fixture.prices.at(symbols.front()).size());
                 std::map<std::string,int> wizard_busy,legacy_busy;
                 for(int window=0;window<windows;++window) {
                     if(elapsed()>=budget*60)throw std::runtime_error("Time budget reached before all windows completed");
-                    const int index=440+window*(sessions-hold-1-440)/(windows-1);
+                    const int index=evaluation_start+window*(count-hold-1-evaluation_start)/(windows-1);
                     const auto& symbol=symbols[(static_cast<std::size_t>(window)+seed_index)%symbols.size()];
-                    const auto& bars=data.prices.at(symbol);
+                    const auto& bars=fixture.prices.at(symbol);
                     if(wizard_busy[symbol]<=index) {
                         ++wizard.considered;
                         // An isolated fixture deliberately exercises the real decision gate. Production synthetic inputs still WAIT.
                         const auto decision_start=std::chrono::steady_clock::now();
-                        const auto f=factor::forecast(data.prices,data.factors,symbol,bars[index].date,hold,bars[index].close,cost_bps,true,"CI synthetic fixture",paths);
+                        const auto f=factor::forecast(fixture.prices,fixture.factors,symbol,bars[index].date,hold,bars[index].close,cost_bps,true,"CI synthetic fixture",paths);
                         wizard.total_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-decision_start).count();
                         verify_forecast(f);
-                        if(f.fitted){++wizard.fitted;wizard.skill+=f.skill;wizard.direction_accuracy+=f.direction_accuracy;}
+                        if(f.fitted){++wizard.fitted;wizard.skill+=f.skill;wizard.direction_accuracy+=f.direction_accuracy;wizard.economic_signals+=f.independent_entry_signals;if(f.independent_entry_signals){++wizard.economic_decisions;wizard.economic_mean+=f.heldout_trade_mean;wizard.economic_win_rate+=f.heldout_trade_win_rate;}}
                         if(!f.fitted){++wizard.fit_failures;++wizard.reasons[f.reason];}
                         else if(f.decision=="CONSIDER ENTRY") {
-                            wizard.trades.push_back(complete(seed,symbol,bars,index,hold,cost_bps/10000,f.scenarios.front().median));wizard_busy[symbol]=index+hold;
+                            auto trade=complete(seed,symbol,bars,index,hold,cost_bps/10000,f.scenarios.front().median);
+                            trade.wizard=true;trade.profit_probability=1-f.scenarios.front().loss_chance;trade.p05=f.scenarios.front().low;trade.p95=f.scenarios.front().high;trade.heldout_win_rate=f.heldout_trade_win_rate;
+                            wizard.trades.push_back(trade);wizard_busy[symbol]=index+hold;
                         } else {if(f.decision=="WAIT")++wizard.waits;else ++wizard.passes;++wizard.reasons[f.reason];}
                         if(window==0&&seed_index==0) {
-                            auto future=data.prices;
+                            auto future=fixture.prices;
                             for(auto& [ticker,series]:future)for(std::size_t j=index+1;j<series.size();++j){series[j].open*=4;series[j].high*=4;series[j].low*=4;series[j].close*=4;}
-                            auto points=data.factors;
+                            auto points=fixture.factors;
                             for(auto& point:points)if(point.date>bars[index].date)point.value*=10;
                             const auto no_leak=factor::forecast(future,points,symbol,bars[index].date,hold,bars[index].close,cost_bps,true,"CI synthetic fixture",paths);
                             if(no_leak.fitted!=f.fitted||no_leak.decision!=f.decision||(f.fitted&&no_leak.scenarios.front().median!=f.scenarios.front().median))throw std::runtime_error("Future-price or future-factor leakage detected");
-                            const auto guarded=factor::forecast(data.prices,data.factors,symbol,bars[index].date,hold,bars[index].close,cost_bps,false,"CI synthetic fixture",paths);
+                            const auto guarded=factor::forecast(fixture.prices,fixture.factors,symbol,bars[index].date,hold,bars[index].close,cost_bps,false,"CI synthetic fixture",paths);
                             if(guarded.decision!="WAIT"||guarded.validated)throw std::runtime_error("Synthetic-data safety gate failed");
                         }
                     }
@@ -256,11 +272,11 @@ int main(int argc,char** argv) {
                         ++legacy.considered;
                         const std::vector<quant::Bar> prefix(bars.begin(),bars.begin()+index+1);
                         const auto decision_start=std::chrono::steady_clock::now();
-                        const auto signal=quant::signal(prefix,settings);
+                        const auto signal=quant::holding_signal(prefix,settings,hold);
                         legacy.total_ms+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-decision_start).count();
                         if(signal.ready)++legacy.fitted;
                         if(!signal.ready)++legacy.fit_failures;
-                        else if(signal.action=="BUY") {legacy.trades.push_back(complete(seed,symbol,bars,index,hold,cost_bps/10000,signal.probability));legacy_busy[symbol]=index+hold;}
+                        else if(signal.action=="BUY") {auto trade=complete(seed,symbol,bars,index,hold,cost_bps/10000,0);trade.profit_probability=signal.probability;legacy.trades.push_back(trade);legacy_busy[symbol]=index+hold;}
                         else if(signal.action=="SELL")++legacy.passes;else ++legacy.waits;
                     }
                     report(output,regime,revision,groups,errors,false,elapsed());

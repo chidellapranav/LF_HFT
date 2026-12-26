@@ -62,9 +62,9 @@ jobs:
           MAIN_SHA: ${{ needs.resolve-main.outputs.main_sha }}
           REGIME: ${{ matrix.regime }}
         run: |
-          # 6 seeds x 4 holding horizons x 60 decision windows, 10,000 MC paths per case.
+          # 6 regression seeds + 2 fresh seeds, 4 horizons x 60 windows, 10,000 paths per case.
           # Cooperative 30-minute limit leaves time for reports and artifact upload.
-          .\stress.exe $env:REGIME stress-report $env:MAIN_SHA 60 6 10000 30
+          .\stress.exe $env:REGIME stress-report $env:MAIN_SHA 60 8 10000 30
           exit $LASTEXITCODE
       - name: Ensure failure report exists
         if: always()
@@ -80,7 +80,7 @@ jobs:
           if (!(Test-Path stress-report/failed-trades.md)) {
             "# Failed trades - $env:REGIME`n`nTrade results unavailable. See job log." | Set-Content stress-report/failed-trades.md
           }
-          Get-Content stress-report/stress-results.md | Select-String 'Overall result|Main commit|Elapsed seconds|Group status|INSUFFICIENT' | ForEach-Object { $_.Line } >> $env:GITHUB_STEP_SUMMARY
+          Get-Content -Encoding utf8 stress-report/stress-results.md | Select-String 'Overall result|Main commit|Elapsed seconds|Integrity checks|Group status|INSUFFICIENT|Total completed trades' | ForEach-Object { $_.Line } >> $env:GITHUB_STEP_SUMMARY
       - name: Upload scenario and failed-trade Markdown
         if: always()
         uses: actions/upload-artifact@v7
@@ -121,8 +121,8 @@ jobs:
               "`n## $regime`nFAIL: report missing; see job log." | Add-Content $summary
               continue
             }
-            Get-Content "$dir/stress-results.md" | Add-Content $summary
-            Get-Content "$dir/failed-trades.md" | Add-Content $losses
+            Get-Content -Encoding utf8 "$dir/stress-results.md" | Add-Content -Encoding utf8 $summary
+            Get-Content -Encoding utf8 "$dir/failed-trades.md" | Add-Content -Encoding utf8 $losses
           }
           "# StressSim results`nMain: $env:MAIN_SHA`n`nMatrix: $env:MATRIX_RESULT`n`nMissing scenarios: $($missing -join ', ')`n`nDownload the consolidated StressSim artifact for detailed benchmarks and failed trades." >> $env:GITHUB_STEP_SUMMARY
           if ($missing.Count -gt 0 -or $env:MATRIX_RESULT -ne 'success') { exit 1 }
