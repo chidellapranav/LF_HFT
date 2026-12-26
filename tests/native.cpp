@@ -43,13 +43,21 @@ int main() {
     assert(forecast.training_rows>100 && forecast.validation_rows>10 && forecast.fundamental_features>=1 && forecast.macro_features>=2);
     assert(forecast.training_fraction==.5||forecast.training_fraction==1);
     assert(forecast.independent_entry_signals<=forecast.validation_rows&&std::isfinite(forecast.heldout_trade_mean)&&forecast.heldout_trade_win_rate>=0&&forecast.heldout_trade_win_rate<=1);
+    assert(forecast.heldout_win_lower>=0&&forecast.heldout_win_lower<=forecast.heldout_trade_win_rate&&forecast.volatility_floor>0);
     assert(forecast.scenarios.size()==7);
     for(const auto& s:forecast.scenarios)assert(s.worst<=s.low&&s.low<=s.median&&s.median<=s.high&&s.high<=s.best&&s.loss_chance>=0&&s.loss_chance<=1&&s.adverse10<=0);
     auto future=model_points;future.push_back({"TCS","2099-01-01","revenue_qoq",99});
     const auto no_leak=factor::forecast(model_history,future,"TCS",model_bars.back().date,21,model_bars.back().close,20,false,"synthetic",model_paths);
     assert(no_leak.scenarios.front().median==forecast.scenarios.front().median);
     const auto economic=factor::forecast(model_history,model_points,"TCS",model_bars.back().date,21,model_bars.back().close,20,true,"isolated synthetic test fixture",model_paths);
-    if(economic.decision=="CONSIDER ENTRY")assert(economic.independent_entry_signals>=3&&economic.heldout_trade_mean>0&&economic.heldout_trade_win_rate>=.52&&economic.scenarios.front().tail_loss>=-.30);
+    if(economic.decision=="CONSIDER ENTRY")assert(economic.independent_entry_signals>=3&&economic.heldout_trade_mean>0&&economic.heldout_win_lower>=.5&&!economic.risk_off&&!economic.regime_outside&&economic.scenarios.front().tail_loss>=-.30&&economic.risk_off_tail_loss>=-.30);
+    auto declining=model_history;
+    for(auto& [ticker,bars]:declining){
+        double price=bars[bars.size()-61].close;
+        for(std::size_t i=bars.size()-60;i<bars.size();++i){const double open=price;price*=.995;bars[i].open=open;bars[i].close=price;bars[i].high=open*1.001;bars[i].low=price*.999;}
+    }
+    const auto risk_off=factor::forecast(declining,model_points,"TCS",model_bars.back().date,21,declining.at("TCS").back().close,20,true,"isolated declining fixture",model_paths);
+    assert(risk_off.fitted&&risk_off.risk_off&&risk_off.market_trend_20<0&&risk_off.market_trend_60<0&&risk_off.decision!="CONSIDER ENTRY");
     const auto long_term=factor::forecast(model_history,model_points,"TCS",model_bars.back().date,1260,model_bars.back().close,20,false,"synthetic",model_paths);
     assert(long_term.fitted&&!long_term.direct&&long_term.modeled_sessions==21&&long_term.decision=="WAIT");
     assert(!factor::forecast({}, {}, "TCS", "2026-12-26", 21, 100, 20, true, "empty", 500).fitted);

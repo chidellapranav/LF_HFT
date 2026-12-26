@@ -341,6 +341,9 @@ void wizard(const std::vector<std::string>& args,std::istream& input,const Bridg
            <<"Held-out log-return MAE "<<percent(f.model_mae)<<" vs mean baseline "<<percent(f.baseline_mae)<<" | relative skill "<<percent(f.skill)<<"\n"
            <<"Selected training lookback "<<percent(f.training_fraction)<<" of eligible dated observations | independent held-out cost-clearing signals "<<f.independent_entry_signals<<"\n"
            <<"Held-out signal mean net return "<<(f.independent_entry_signals?percent(f.heldout_trade_mean):"Unavailable")<<" | positive net return frequency "<<(f.independent_entry_signals?percent(f.heldout_trade_win_rate):"Unavailable")<<"\n"
+           <<"Conservative held-out win-frequency lower bound (one-sided 90%): "<<(f.independent_entry_signals?percent(f.heldout_win_lower):"Unavailable")<<"\n"
+           <<"Current regime: "<<(f.risk_off?"Risk-off":"No confirmed risk-off trend")<<" | "<<(f.broad_market_available?"Broad-market median":"Stock trend fallback")<<" 20/60-session returns "<<percent(std::expm1(f.market_trend_20))<<" / "<<percent(std::expm1(f.market_trend_60))<<"\n"
+           <<"Maximum regime factor deviation "<<money(f.max_regime_z)<<" standard deviations | volatility floor, annualized "<<percent(f.volatility_floor*std::sqrt(252.0))<<"\n"
            <<"Current learned features "<<f.current_features<<'/'<<f.features<<" | fundamentals "<<f.fundamental_features<<" | macro "<<f.macro_features<<" | ridge ensemble share "<<percent(f.ridge_weight)<<"\n"
            <<"Leading standardized ridge contributions to predicted log-return (boosted component excluded):\n";
         for(std::size_t i=0;i<std::min<std::size_t>(12,f.effects.size());++i){const auto& e=f.effects[i];out<<"  "<<e.name<<" | "<<(e.present?money(e.value):"missing")<<" | "<<percent(e.contribution)<<'\n';}
@@ -350,7 +353,8 @@ void wizard(const std::vector<std::string>& args,std::istream& input,const Bridg
         quant::Settings baseline_settings;baseline_settings.fee_bps=cost_bps;baseline_settings.slip_bps=0;
         const auto baseline=quant::holding_signal(std::vector<quant::Bar>(local.begin(),last),baseline_settings,sessions);
         if(baseline.ready)out<<"Fixed-horizon technical baseline: estimated net-profit classification score "<<percent(baseline.probability)<<" | "<<baseline.samples<<" mature observations. The factor model's validation controls the assessment.\n";
-        out<<"Stress shifts are hypothetical; Changed counts directly perturbed learned features. Residual resampling uses held-out errors; longer projections decay the learned drift and resample blocks. Historical dependence, future regime changes, dividends and execution uncertainty are incompletely represented.\n";
+        if(sessions>42)out<<"Recent 21-session cost-clearing confirmation: "<<(f.short_confirmation_ready?percent(f.short_confirmation):"Unavailable")<<".\n";
+        out<<"Stress shifts are hypothetical; Changed counts directly perturbed learned features. Residual resampling preserves historical error scale using the higher of recent and held-out volatility. The risk-off scenario adds a 10% opening gap. A confirmed declining regime caps positive predicted drift at zero except in the explicit business-upside scenario. Longer projections decay the learned drift and resample blocks. Historical dependence, future regime changes, dividends and execution uncertainty are incompletely represented.\n";
     }else if(d.price&&d.volatility){
         scenario::Assumptions a;a.price=*d.price;a.capital=std::max(100000.0,*d.price*2);a.sessions=sessions;a.cost_bps=cost_bps;a.annual_volatility=*d.volatility/100;
         const auto results=scenario::run(a);const auto& b=results.front();
