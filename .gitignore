@@ -1,0 +1,7 @@
+data/*.json
+data/*.tmp
+data/*.state
+data/*.csv
+build/
+.env
+node_modules/
