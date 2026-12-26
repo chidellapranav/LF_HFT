@@ -20,7 +20,7 @@ The wizard uses cash-equity ownership, estimated round-trip execution costs and 
 
 The CMD dashboard puts the assessment, reference price, data quality, forecast range, downside/target levels, stress-test table and market context together. The complete technical, fundamental, macroeconomic and validation evidence is still written to the report path displayed at the bottom. Likewise, the paper portfolio and `ml-paper` scorecard display their key metrics before detailed records. The terminal uses ANSI color when Windows console support is enabled; redirected output and consoles without that support use plain text.
 
-`build.cmd` shows progress for each C++ source file and reuses unchanged compiled objects on subsequent builds. Close a running LF/HFT terminal before replacing its executable; if Windows prevents replacement, the newly linked executable is retained for the next build invocation.
+`build.cmd` configures the CMake project, shows Ninja's compilation progress and reuses unchanged compiled objects on subsequent builds. Close a running LF/HFT terminal before replacing its executable; if Windows prevents replacement, the newly linked executable is retained for the next build invocation.
 
 ### Mathematical model
 
@@ -119,7 +119,24 @@ build.cmd
 lfhft.cmd
 ```
 
-The build uses GCC (`g++` with C++20 support). Node.js 20 is required only for online research. There are no npm dependencies. `lfhft.cmd` also builds automatically if the executable is missing.
+### Build prerequisites
+
+- GCC (`g++` with C++20 support, such as MSYS2 UCRT64) on `PATH`.
+- [CMake](https://cmake.org/download/) 3.21 or newer and [Ninja](https://github.com/ninja-build/ninja/releases) on `PATH`. Portable Windows releases can also be extracted under `build/tools/`, with CMake in its release-named `cmake-*-windows-*` directory and `ninja.exe` in `build/tools/ninja/`. The build wrapper discovers these automatically.
+- Node.js 20 or newer for online research and the full test suite. There are no npm dependencies.
+
+`lfhft.cmd` builds automatically if the executable is missing. CMake generates the incremental build in `build/cmake/`, and `build.cmd` publishes the compiled executable to `build/lfhft.exe` for the launcher and CI packaging.
+
+With the build tools on `PATH`, developers can also use the shared `windows-gcc` CMake preset directly from CMD or a CMake-aware IDE.
+
+```bat
+cmake --preset windows-gcc
+cmake --build --preset windows-gcc --parallel 2
+ctest --preset windows-gcc
+build\cmake\bin\lfhft.exe wizard
+```
+
+Run these commands from the repository root. Use `build.cmd` to update the executable used by `lfhft.cmd` after a direct CMake build. Set `CMAKE_BUILD_PARALLEL_LEVEL` before running the wrapper to adjust the number of concurrent compiler jobs.
 
 ```text
 lfhft[demo]> watchlist RELIANCE INFY TCS HDFCBANK SBIN
@@ -277,6 +294,6 @@ auto
 test.cmd
 ```
 
-The native test checks paper fills, chronology, persisted accounting and the feed's freshness and repeated-session controls using synthetic data. The Node test checks MCP initialization, session headers, discovery, streaming JSON-RPC responses and failure detection. Both official NSE endpoints were independently queried during implementation. The external market-data execution path needs a user's entitled live feed for end-to-end market validation.
+CTest runs the native test and the Node research suites. The native test checks paper fills, chronology, persisted accounting and the feed's freshness and repeated-session controls using synthetic data. Assertions remain enabled in Release builds, and native test files are written under `build/cmake/test-run/`. The Node tests check MCP initialization, session headers, discovery, streaming JSON-RPC responses, analysis and failure detection. Both official NSE endpoints were independently queried during implementation. The external market-data execution path needs a user's entitled live feed for end-to-end market validation.
 
 Development takes place on `main`. The workflow files live on `feat/ci-cd-pipeline`, which can be updated from `main` to test the latest application code. Its CI workflow builds and tests on Windows, stages and smoke-tests the release bundle, and its quant validation uses `MC_PATHS=10000`. GitHub requires the workflow on the default branch for scheduled and manually dispatched runs, so the nightly schedule is inactive with this branch-only layout. Tagged builds from the workflow branch can publish the tested release bundle.
