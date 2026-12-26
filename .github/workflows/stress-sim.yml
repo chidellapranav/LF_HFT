@@ -1,4 +1,4 @@
-name: LF_HFT 160-Trade Diagnostics
+name: LF_HFT 50 Approved-Trade Diagnostics
 
 on:
   push:
@@ -26,7 +26,9 @@ jobs:
     env:
       ROOT_SEED: ${{ inputs.seed || '2026122601' }}
       MC_PATHS: '10000'
-      EXPECTED_PER_ENVIRONMENT: '80'
+      TARGET_APPROVED_TRADES: '50'
+      MAX_OPPORTUNITIES: '4000'
+      BUDGET_MINUTES: '30'
       MAX_LOSS_PERCENT: '15'
     steps:
       - name: Checkout pipeline branch
@@ -51,27 +53,37 @@ jobs:
           New-Item -ItemType Directory -Force -Path trade-report | Out-Null
           g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -I dev/src ci/stress/trade_diagnostics.cpp dev/src/quant.cpp dev/src/factor_model.cpp -o trade_diagnostics.exe
           exit $LASTEXITCODE
-      - name: Simulate 80 bullish and 80 bearish trades and apply 15 percent loss gate
+      - name: Simulate until 50 ML-approved trades and apply 15 percent loss gate
         shell: pwsh
         run: |
-          .\trade_diagnostics.exe trade-report $env:MAIN_SHA $env:ROOT_SEED $env:MC_PATHS
+          .\trade_diagnostics.exe trade-report $env:MAIN_SHA $env:ROOT_SEED $env:MC_PATHS $env:TARGET_APPROVED_TRADES $env:MAX_OPPORTUNITIES $env:BUDGET_MINUTES
           exit $LASTEXITCODE
       - name: Independently verify CSV completeness and loss-rate gate
         if: always()
         shell: pwsh
         run: |
-          if (!(Test-Path trade-report/trade_diagnostics.csv)) { throw 'Trade CSV missing' }
+          if (!(Test-Path trade-report/trade_diagnostics.csv) -or !(Test-Path trade-report/opportunity_diagnostics.csv)) { throw 'Trade or opportunity CSV missing' }
           $trades = @(Import-Csv trade-report/trade_diagnostics.csv)
-          $expected = [int]$env:EXPECTED_PER_ENVIRONMENT
+          $opportunities = @(Import-Csv trade-report/opportunity_diagnostics.csv)
+          $expected = [int]$env:TARGET_APPROVED_TRADES
           $limit = [int]$env:MAX_LOSS_PERCENT
           $bull = @($trades | Where-Object environment -eq 'bull').Count
           $bear = @($trades | Where-Object environment -eq 'bear').Count
           $losses = @($trades | Where-Object trade_result -eq 'LOSS').Count
-          $errors = @($trades | Where-Object { $_.integrity_error }).Count
-          if ($trades.Count -ne 2*$expected -or $bull -ne $expected -or $bear -ne $expected -or $errors -gt 0) {
-            throw "Incomplete or invalid trades: bull=$bull, bear=$bear, integrity_errors=$errors"
+          $errors = @($opportunities | Where-Object { $_.integrity_error }).Count
+          $approved = @($opportunities | Where-Object model_approved -eq '1')
+          $invalid = @($trades | Where-Object { $_.model_approved -ne '1' -or $_.model_validated -ne '1' -or $_.model_decision -ne 'CONSIDER ENTRY' -or $_.integrity_error }).Count
+          $duplicate = @($trades | Group-Object trade_id | Where-Object Count -ne 1).Count
+          $invalidRejected = @($opportunities | Where-Object { $_.model_approved -eq '0' -and $_.trade_id }).Count
+          $duplicateOpportunities = @($opportunities | Group-Object opportunity_id | Where-Object Count -ne 1).Count
+          $bullOpportunities = @($opportunities | Where-Object environment -eq 'bull').Count
+          $bearOpportunities = @($opportunities | Where-Object environment -eq 'bear').Count
+          if ($trades.Count -ne $expected -or $bull+$bear -ne $expected -or $approved.Count -ne $expected -or $errors -gt 0 -or $invalid -gt 0 -or $duplicate -gt 0 -or $invalidRejected -gt 0 -or $duplicateOpportunities -gt 0 -or [math]::Abs($bullOpportunities-$bearOpportunities) -gt 1) {
+            throw "Incomplete or invalid approved trades: bull=$bull, bear=$bear, integrity_errors=$errors, invalid=$invalid, duplicate=$duplicate, rejected_with_trade_id=$invalidRejected, duplicate_opportunities=$duplicateOpportunities"
           }
-          Write-Host "Losses: $losses / $($trades.Count); permitted loss rate: $limit%"
+          $mismatch = @(Compare-Object ($trades | ForEach-Object { "$($_.trade_id):$($_.opportunity_id)" }) ($approved | ForEach-Object { "$($_.trade_id):$($_.opportunity_id)" })).Count
+          if ($mismatch -gt 0) { throw "Approved trade and opportunity IDs do not match: $mismatch" }
+          Write-Host "Approved: $($trades.Count) out of $($opportunities.Count) opportunities; bull=$bull, bear=$bear; losses=$losses; permitted loss rate=$limit%"
           if ($losses*100 -gt $trades.Count*$limit) { throw 'Loss rate exceeded the allowed threshold' }
       - name: Publish performance diagnostics to job summary
         if: always()
@@ -79,13 +91,13 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path trade-report | Out-Null
           if (!(Test-Path trade-report/performance_diagnostics.md)) {
-            "# 160-trade diagnostics`n`nFAIL: the diagnostic run did not complete. See the job log." | Set-Content -Encoding utf8 trade-report/performance_diagnostics.md
+            "# $env:TARGET_APPROVED_TRADES approved-trade diagnostics`n`nFAIL: the diagnostic run did not complete. See the job log." | Set-Content -Encoding utf8 trade-report/performance_diagnostics.md
           }
           Get-Content -Encoding utf8 trade-report/performance_diagnostics.md >> $env:GITHUB_STEP_SUMMARY
       - name: Upload trade CSV and performance diagnostics even on failure
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: TradeDiagnostics-160-${{ github.run_id }}
+          name: ApprovedTradeDiagnostics-50-${{ github.run_id }}
           path: trade-report/
           retention-days: 30

@@ -1,22 +1,23 @@
-# 160-trade diagnostics
+# 50 model-approved trade diagnostics
 
-The active workflow is [.github/workflows/stress-sim.yml](../../.github/workflows/stress-sim.yml). It builds the current `main` model and simulates exactly 160 long-only paper trials, 80 bullish and 80 bearish. The previous eight-regime stress executable remains available for local research via the commands below; it is no longer the automated stress workflow.
+The active workflow is [.github/workflows/stress-sim.yml](../../.github/workflows/stress-sim.yml). It builds the current `main` model and searches synthetic bullish and bearish opportunities until exactly 50 approved long-only trades have completed. It never executes WAIT or PASS opportunities. The previous eight-regime stress executable remains available for local research via the commands below; it is no longer the automated stress workflow.
 
-The pseudo-random plan uses seed `2026122601` by default, with a unique generated market seed for each of 80 paired trials. A pair uses the same symbol, signal date and holding period in the two environments. Each environment has 20 trials at each of 5, 21, 42 and 126 trading sessions. Entries execute hypothetically at the next open, exits at the horizon close and the estimated fee/slippage is 20 basis points per side. Each trial represents one share and independent synthetic market data. Random selection never considers future returns.
+The pseudo-random plan uses seed `2026122601` by default, with a unique generated market seed for each pair of candidate opportunities. A pair uses the same symbol, signal date and holding period in the two environments. The generator alternates bullish and bearish opportunities and shuffles balanced blocks of 5, 21, 42 and 126 trading sessions. Because the model controls entry, the 50 completed trades can be distributed unevenly between environments or holding periods. Entries execute hypothetically at the next open, exits at the horizon close and the estimated fee/slippage is 20 basis points per side. Each trade represents one share and independent synthetic market data. Random selection never considers future returns. Rejected opportunities have no simulated entry, exit or realized return.
 
-The test fails if more than 24 of the 160 hypothetical trades lose money after costs, if any trial is missing, or if a model integrity error occurs. Exactly 15% losing trades is allowed. The environment and horizon summaries also show their own loss rates for diagnosis. Every planned opportunity receives a hypothetical outcome even if the wizard returns WAIT or PASS. The reports separately show actual model-approved entries and a policy outcome of zero return for abstentions, so the 160-trade diagnostic does not misrepresent rejected opportunities as model decisions.
+The test fails if 8 or more of the 50 approved trades lose money after costs, if the approved trade target is incomplete, or if a model integrity error occurs. The 15% ceiling permits seven losses of 50 trades (14%); eight is 16%. The job searches up to 4,000 opportunities or 30 minutes, leaving time for reporting before the 40-minute runner timeout. It stops immediately when the 50th approved trade completes. If the model cannot approve 50 trades in the allotted search budget, the test fails for insufficient evidence. The executable also accepts an explicit alternative trade target, such as 100. Per-environment and holding-period loss rates are reported separately and do not replace the overall gate.
 
 Run locally from the repository root:
 
 ```bat
 g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -I src ci/stress/trade_diagnostics.cpp src/quant.cpp src/factor_model.cpp -o build/trade_diagnostics.exe
-build\trade_diagnostics.exe build\trade-diagnostics-160 local 2026122601 10000
+build\trade_diagnostics.exe build\trade-diagnostics-50 local 2026122601 10000 50 4000 30
 ```
 
 The command returns 0 when the gate passes and 1 when the benchmark or a completeness/integrity check fails. The workflow publishes all generated artifacts on failure as well as success:
 
-- `trade_diagnostics.csv`: 160 paired trial records including seed, symbol, holding period, prices, fees, net return, excursions, wizard decision, estimated percentiles, profit probability, validation and regime diagnostics.
-- `scenario_summary.csv`: environment and horizon-level KPIs, including loss counts and rates, mean/median returns, profit factor, forecast calibration, approved trades and decision latency.
+- `trade_diagnostics.csv`: exactly 50 completed, model-approved trades on a complete default run, including seed, symbol, holding period, prices, fees, net return, excursions, wizard decision, estimated percentiles, profit probability, validation and regime diagnostics.
+- `opportunity_diagnostics.csv`: every considered opportunity, including WAIT, PASS and approved entries, with decision reasons and a linked trade ID for approved entries. Rejected opportunities contain no realized return.
+- `scenario_summary.csv`: environment and horizon-level KPIs, including considered and rejected counts, approval rate, loss counts and rates, mean/median returns, profit factor, forecast calibration, approved trades and decision latency.
 - `performance_diagnostics.md`: readable benchmark results and diagnostic tables.
 
 CSV fields suffixed `_pct` use percentage values (15 represents 15%). Blank fields mean unavailable. The workflow runs on a push to the pipeline branch; GitHub requires workflow files on the default branch for manual dispatch from the UI.
