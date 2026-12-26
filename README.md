@@ -2,6 +2,59 @@
 
 Local CMD equity research and quantitative paper-trading terminal for Indian cash equities. C++20 implements the market simulator, statistical model, position sizing, risk checks, accounting and order journal. A Node.js 20 adapter handles HTTPS, official NSE MCP negotiation and news research.
 
+## Guided stock analysis (start here)
+
+Open CMD in `D:\LF_HFT` and run:
+
+```bat
+lfhft.cmd analyze
+```
+
+The wizard asks for the NSE ticker or company name, investment duration, holding period and investment amount. It uses an official NSE securities list to resolve company names and presents matching tickers if the input is ambiguous. SHORT means a buy-and-hold horizon of one week to two months. LONG means a horizon over two months and up to five years, with five years as the default. Both refer to investment duration.
+
+The wizard retrieves official NSE delayed price observations, completed daily history, market-relative performance, corporate actions and recent disclosures. It then runs seven reproducible Monte Carlo cases with 10,000 price paths each by default:
+
+- Base assumptions, lower annual growth and higher annual growth.
+- 50% higher volatility, rare large daily shocks and a day-one 10% gap down.
+- Higher estimated trading costs.
+
+The interactive customization step lets you change reference price, annual expected price growth, volatility, cash dividend yield, per-side costs, a stop-loss threshold, a profit target and path count. The report shows whole-share sizing, the probability of a loss within each model, P/L percentiles, the average of the worst 5% of cases, path drawdowns and stop/target frequencies. It explains source dates, assumptions and missing information. Results are saved to `data/reports/` as timestamped text reports.
+
+Run the same workflow in one command if preferred:
+
+```bat
+lfhft.cmd analyze TCS SHORT 1m 100000
+lfhft.cmd analyze "Tata Consultancy Services" LONG 5y 250000
+lfhft.cmd analyze INFY SHORT 2m 50000 vol=35 drift=5 stop=8 target=15 paths=20000
+```
+
+Periods accept `d`, `w`, `m` and `y` and use 5 trading sessions per week, 21 per month and 252 per year. Optional parameters are `price` (INR), `vol`, `drift`, `dividend`, `stop` and `target` (percentage values), `cost` (basis points per side), `paths` (100–50,000) and `seed`. Zero stop/target means disabled. The default annual expected price growth is neutral (0%) and dividends are zero until specified. When the NSE historical-volatility reference is available and corporate actions have been checked, it is used as a clearly stated scenario input. A missing reference is shown as an illustrative assumption, and missing or stale prices require a user-entered price. Daily simulated exit checks do not guarantee fills at stop or target levels.
+
+### Technical evidence and corporate actions
+
+The report includes reported price returns, 52-week range, volume compared with the 20-day average, 200-session moving average, historical volatility, benchmark return and beta; it computes descriptive SMA-20/50, RSI-14 and ATR-14 from completed daily candles after validating the date and OHLC fields. A relevant split, bonus or demerger suppresses affected raw-candle calculations or volatility defaults. Source timestamps are shown separately for the delayed last-traded price and the official daily close; the completed close is used if both are available for the same day.
+
+### Company fundamentals and public filings
+
+The default uses the freely accessible [NSE corporate disclosure RSS feeds](https://www.nseindia.in/static/rss-feed) and [official company filing pages](https://www.nseindia.in/companies-listing/corporate-integrated-filing). When a recent matching financial XBRL is available, the application reads the original filing, verifies the NSE issuer and reporting period, rejects dimensional or ambiguous contexts and checks the reported INR units before computing financial metrics. It reports sales, profit, basic EPS, operating cash flow, balance-sheet items, leverage, current ratio and comparable prior-year growth where those facts exist. Verified public filings are retained locally with source links, so future analyses can reuse them after the RSS window changes. Stale periods, attribution discrepancies, missing metrics and scope are marked explicitly. Up to five verified annual filings with the same reporting scope are compared in the annual trend table. Full-year positive EPS may support an illustrative earnings-growth / valuation-multiple sensitivity table for LONG holdings, provided the filing is recent and internally consistent. Quarterly or half-year earnings are never automatically annualized.
+
+RSS feeds contain only recent disclosures and may not contain the latest financial statement for every ticker. If the wizard cannot find a sufficiently recent statement, it offers an optional import prompt. To add one:
+
+1. Open the [official NSE Integrated Filing – Financials page](https://www.nseindia.in/companies-listing/corporate-integrated-filing) and search your company.
+2. Copy the latest relevant official XBRL link or download the XML file. Prefer consolidated financial statements where available.
+3. Paste the link or XML path into the wizard, or use the separate filing command:
+
+```bat
+lfhft.cmd filing TCS "D:\Downloads\company-financials.xml"
+lfhft.cmd analyze TCS LONG 5y 250000
+```
+
+The `filing` command also accepts a direct official NSE XBRL URL. It verifies the document before storing a local copy in `data/filings/`. The financial reader uses Windows PowerShell's XML parser with external entity resolution disabled. It never fabricates a missing financial fact from an unrelated issuer or news headline.
+
+### Reading the model
+
+These are conditional, hypothetical scenarios, based on user-specified parameters and mathematical return distributions. Heavy-tailed shock and gap cases explore risk outside the Gaussian baseline. A probability in the report measures simulated paths under the stated assumptions; the range does not establish a reliable probability of future market performance. Public NSE MCP data is used for descriptive research and scenario reference inputs, with no model training or actual order placement from that service. See the [official NSE MCP usage statement](https://www.nseindia.in/nse-mcp). The separate paper engine continues to use synthetic or user-authorized historical data for training and execution.
+
 ## Start in Windows CMD
 
 ```bat

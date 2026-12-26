@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { mkdir, writeFile, rename, readFile } from 'node:fs/promises';
+import { makeDossier, importFiling } from './analysis_data.mjs';
 
 const endpoints = {
   live: 'https://mcp.nseindia.in/cmmkt/mcp',
@@ -237,28 +238,35 @@ function decodeXml(value = '') {
       return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })[entity] || '';
     }).replace(/[\x00-\x1F\x7F]/g,' ').trim();
 }
-async function headlines(ticker) {
+async function fetchHeadlines(ticker,companyName) {
   const s = symbol(ticker);
   const aliases = { RELIANCE:['Reliance Industries','Reliance'], INFY:['Infosys'], TCS:['Tata Consultancy Services'], HDFCBANK:['HDFC Bank'], ICICIBANK:['ICICI Bank'], SBIN:['State Bank of India','SBI'] };
-  const names = [s,...(aliases[s] || [])];
+  const issuerNames=[...(aliases[s]||[]),...(companyName?[companyName.replace(/\s+(limited|ltd\.?)\s*$/i,'')]:[])];
+  const names = [s,...issuerNames];
   const url = new URL('https://news.google.com/rss/search');
   url.search = new URLSearchParams({ q: `(${names.map(name=>`"${name}"`).join(' OR ')}) India stock when:7d`, hl: 'en-IN', gl: 'IN', ceid: 'IN:en' });
   const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error(`News search HTTP ${response.status}`);
   const body = await response.text();
   const items = [...body.matchAll(/<item>([\s\S]*?)<\/item>/g)];
-  console.log(`${s} | Recent public headlines | Keyword tone is an exploratory heuristic`);
-  let shown = 0;
+  const results=[];
   for (const [, item] of items) {
     const get = tag => decodeXml(item.match(new RegExp(`<${tag}(?: [^>]*)?>([\\s\\S]*?)<\\/${tag}>`))?.[1]);
     const title = get('title');
-    if (!names.some(name => title.toLowerCase().includes(name.toLowerCase()))) continue;
+    const tickerMatch=new RegExp(`(?:^|[^A-Z0-9])${s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}(?:$|[^A-Z0-9])`,'i').test(title);
+    const issuerMatch=issuerNames.some(name=>title.toLowerCase().includes(name.toLowerCase()));
+    if(!issuerMatch&&!(tickerMatch&&(!issuerNames.length||/\b(NSE|BSE|India|Indian)\b/i.test(title))))continue;
     const tone = (title.match(positive)?.length || 0) - (title.match(negative)?.length || 0);
-    console.log(`\n${get('pubDate')} | ${get('source')} | ${tone > 0 ? 'POSITIVE' : tone < 0 ? 'NEGATIVE' : 'NEUTRAL'}`);
-    console.log(`${title}\n${get('link')}`);
-    if (++shown >= 15) break;
+    results.push({title,source:get('source'),published:get('pubDate'),link:get('link'),tone:tone>0?'POSITIVE':tone<0?'NEGATIVE':'NEUTRAL'});
+    if (results.length >= 15) break;
   }
-  if (!shown) console.log('No matching headlines returned.');
+  return results;
+}
+async function headlines(ticker) {
+  const s=symbol(ticker),items=await fetchHeadlines(s);
+  console.log(`${s} | Recent public headlines | Keyword tone is an exploratory heuristic`);
+  for(const item of items)console.log(`\n${item.published} | ${item.source} | ${item.tone}\n${item.title}\n${item.link}`);
+  if(!items.length)console.log('No matching headlines returned.');
 }
 
 export async function syncFeed(tickers, transport = fetch, directory = 'data') {
@@ -333,6 +341,14 @@ async function main() {
   else if (command === 'market') printMarket(await marketOverview(args));
   else if (command === 'news') await headlines(args[0]);
   else if (command === 'research') await brief(args[0]);
+  else if (command === 'analysis-data') {
+    const id=args[0];
+    if(!/^[0-9-]{5,80}$/.test(id||''))throw new Error('Invalid analysis request ID');
+    const request=`data/analysis-request-${id}.txt`;
+    const [query,duration]= (await readFile(request,'utf8')).split(/\r?\n/);
+    await makeDossier(query,duration,id,{live:new NseMcp(endpoints.live),eod:new NseMcp(endpoints.eod)},fetchHeadlines);
+  }
+  else if (command === 'filing-import') await importFiling(symbol(args[0]),args[1]);
   else if (command === 'feed') await syncFeed(args);
   else throw new Error('Use market, nse, research or news');
 }

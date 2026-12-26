@@ -2,8 +2,25 @@
 #include "../src/main.cpp"
 #undef main
 #include <cassert>
+#include "../src/scenario.hpp"
 
 int main() {
+    assert(scenario::parse_holding_period("2m","SHORT")==42);
+    assert(scenario::parse_holding_period("5 years","LONG")==1260);
+    bool invalidHorizon=false;
+    try{scenario::parse_holding_period("3m","SHORT");}catch(const std::invalid_argument&){invalidHorizon=true;}
+    assert(invalidHorizon);
+    scenario::Assumptions mc;mc.price=100;mc.capital=10000;mc.annual_volatility=0;mc.cost_bps=0;mc.paths=100;
+    const auto zero=scenario::simulate(mc,{"flat",0,0,0,0});
+    assert(zero.shares==100 && std::abs(zero.median)<1e-9 && zero.loss_probability==0);
+    mc.stop_loss=0.05;
+    const auto gap=scenario::simulate(mc,{"gap",0,0,0,-0.10});
+    assert(std::abs(gap.median+1000)<1e-6 && gap.stop_probability==1 && gap.drawdown_probability>0.99);
+    mc.stop_loss=0;mc.annual_volatility=0.3;mc.paths=1000;
+    const auto run1=scenario::run(mc),run2=scenario::run(mc);
+    assert(run1.size()==7 && run2.size()==7);
+    for(std::size_t i=0;i<run1.size();++i){const auto& r=run1[i];assert(r.p05<=r.median&&r.median<=r.p95&&r.tail_mean<=r.p05&&r.loss_probability_low<=r.loss_probability&&r.loss_probability_high>=r.loss_probability);assert(r.median==run2[i].median&&r.tail_mean==run2[i].tail_mean);}
+    assert(run1[1].median<run1[0].median&&run1[2].median>run1[0].median);
     fs::create_directories("bhavcopy-fixture");
     {
         std::ofstream udf("bhavcopy-fixture/current.csv");

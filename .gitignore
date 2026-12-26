@@ -2,6 +2,9 @@ data/*.json
 data/*.tmp
 data/*.state
 data/*.csv
+data/*.txt
+data/reports/
+data/filings/
 build/
 .env
 node_modules/

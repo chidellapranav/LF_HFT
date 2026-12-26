@@ -1,4 +1,5 @@
 #include "quant.hpp"
+#include "analysis.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -559,6 +560,9 @@ int bridge(const std::vector<std::string>& args) {
 void help() {
     std::cout << "\n  LF / HFT   |   INDIA EQUITY RESEARCH TERMINAL\n"
               << "  Daily statistical signals, native C++ paper engine, INR accounting\n\n"
+              << "  analyze                   Guided stock research and Monte Carlo scenarios\n"
+              << "  analyze TCS SHORT 1m 100000  Quick one-month investment analysis\n"
+              << "  filing SYMBOL              Import an official XBRL financial statement\n"
               << "  status                    Account and watchlist\n"
               << "  capital INR               Set initial paper capital before first session\n"
               << "  add SYMBOL / remove SYMBOL  Manage watchlist (close holdings before removal)\n"
@@ -674,6 +678,11 @@ int main(int argc,char** argv) {
             if (command.empty()) return true;
             if (command == "help") help();
             else if (command == "status") status(account,mode);
+            else if (command == "analyze" || command == "analyse" || command == "filing") {
+                std::vector<std::string> args; while(input>>std::quoted(arg,'"','\0'))args.push_back(arg);
+                if(command=="filing")analysis::import_filing(args,std::cin,bridge);
+                else analysis::run(args,std::cin,bridge,account.settings.fee_bps+account.settings.slip_bps);
+            }
             else if (command == "capital") {
                 double amount; std::string extra;
                 if (!(input>>amount) || input>>extra || !std::isfinite(amount) || amount<100 || amount>1e12) throw std::runtime_error("Enter paper capital between INR 100 and INR 1 trillion");
