@@ -202,7 +202,7 @@ void verify_forecast(const factor::Forecast& f) {
         if(!std::isfinite(s.average)||!std::isfinite(s.low)||!std::isfinite(s.high)||!std::isfinite(s.median)||!std::isfinite(s.loss_chance)||s.worst>s.low||s.low>s.median||s.median>s.high||s.high>s.best||s.loss_chance<0||s.loss_chance>1||s.tail_loss>s.low+1e-10||s.adverse10>0)
             throw std::runtime_error("Invalid Monte Carlo ordering, loss probability or tail risk");
     }
-    if(f.volatility_floor<=0||f.heldout_win_lower<0||f.heldout_win_lower>f.heldout_trade_win_rate+1e-12)throw std::runtime_error("Invalid uncertainty calibration diagnostics");
+    if(!std::isfinite(f.volatility_floor)||f.volatility_floor<=0||!std::isfinite(f.regime_drift_cap)||f.regime_drift_cap>0||f.heldout_win_lower<0||f.heldout_win_lower>f.heldout_trade_win_rate+1e-12)throw std::runtime_error("Invalid uncertainty calibration diagnostics");
     const double downside=f.requested_sessions<=42?-.30:-.50;
     if(f.decision=="CONSIDER ENTRY"&&(!f.validated||f.independent_entry_signals<3||f.heldout_trade_mean<=0||f.heldout_win_lower<.5||f.risk_off||f.regime_outside||f.scenarios.front().tail_loss<downside||f.risk_off_tail_loss<downside||(f.requested_sessions>42&&(!f.short_confirmation_ready||f.short_confirmation<.5))))throw std::runtime_error("Entry escaped the economic, regime or downside validation gate");
 }
@@ -244,7 +244,7 @@ int main(int argc,char** argv) {
                 auto decline=data.prices;
                 for(auto& [ticker,series]:decline){double price=series[series.size()-61].close;for(std::size_t i=series.size()-60;i<series.size();++i){const double open=price;price*=.995;series[i].open=open;series[i].close=price;series[i].high=open*1.001;series[i].low=price*.999;}}
                 const auto declining=factor::forecast(decline,data.factors,symbols.front(),bars.back().date,21,decline.at(symbols.front()).back().close,cost_bps,true,"CI declining fixture",paths);
-                if(!declining.fitted||!declining.risk_off||declining.decision=="CONSIDER ENTRY")throw std::runtime_error("Confirmed declining-market gate failed");
+                if(!declining.fitted||!declining.risk_off||declining.regime_drift_cap>=0||declining.decision=="CONSIDER ENTRY")throw std::runtime_error("Confirmed declining-market gate failed");
             }
             for(std::size_t group_index=0;group_index<groups.size();group_index+=2) {
                 auto& wizard=groups[group_index];auto& legacy=groups[group_index+1];
