@@ -67,6 +67,34 @@ int main() {
     }
     std::ostringstream paper;analysis::paper_results(model_history,paper);
     assert(paper.str().find("mature 1 | simulated entries 1")!=std::string::npos);
+    // The interactive dashboard stays compact, while the full source evidence is saved.
+    const auto fixture_bridge=[](const std::vector<std::string>& args){
+        if(args.at(0)=="analysis-data"){
+            std::ifstream request("data/analysis-request-"+args.at(1)+".txt");std::string symbol;std::getline(request,symbol);
+            std::ofstream response("data/analysis-research-"+args.at(1)+".txt");
+            response<<"LFHFT_RESEARCH1\n"<<symbol<<"\n100\n20\n2026-12-24\nUI Fixture Security\nNA\nNA\nno\n1000\n  RSI-14 50.0 | middle range\nFULL_REPORT_EVIDENCE_FIXTURE\n";
+            return response?0:1;
+        }
+        return args.at(0)=="macro-refresh"?0:1;
+    };
+    std::ostringstream dashboard;std::istringstream no_input;
+    auto* previous_buffer=std::cout.rdbuf(dashboard.rdbuf());
+    try{analysis::wizard({"UIFIX","1m"},no_input,fixture_bridge,20,{},"");}catch(...){std::cout.rdbuf(previous_buffer);throw;}
+    std::cout.rdbuf(previous_buffer);
+    const auto screen=dashboard.str();
+    assert(screen.find("INVESTMENT DASHBOARD")!=std::string::npos&&screen.find("DECISION  WAIT")!=std::string::npos&&screen.find("ILLUSTRATIVE SCENARIOS")!=std::string::npos);
+    assert(screen.find("Full report:")!=std::string::npos&&screen.find("FULL_REPORT_EVIDENCE_FIXTURE")==std::string::npos);
+    bool evidence_saved=false;
+    for(const auto& entry:fs::directory_iterator("data/reports"))if(entry.path().filename().string().starts_with("UIFIX-wizard-")){
+        std::ifstream file(entry.path());std::ostringstream contents;contents<<file.rdbuf();
+        evidence_saved|=contents.str().find("FULL_REPORT_EVIDENCE_FIXTURE")!=std::string::npos;
+    }
+    assert(evidence_saved);
+    auto fitted_history=model_history;fitted_history["UIFIT"]=model_history.at("TCS");
+    std::ostringstream fitted_dashboard;previous_buffer=std::cout.rdbuf(fitted_dashboard.rdbuf());
+    try{analysis::wizard({"UIFIT","1m"},no_input,fixture_bridge,20,fitted_history,"");}catch(...){std::cout.rdbuf(previous_buffer);throw;}
+    std::cout.rdbuf(previous_buffer);
+    assert(fitted_dashboard.str().find("CONDITIONAL MODEL OUTCOMES")!=std::string::npos&&fitted_dashboard.str().find("STRESS TESTS")!=std::string::npos&&fitted_dashboard.str().find("FULL_REPORT_EVIDENCE_FIXTURE")==std::string::npos);
     fs::create_directories("bhavcopy-fixture");
     {
         std::ofstream udf("bhavcopy-fixture/current.csv");

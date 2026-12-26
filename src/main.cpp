@@ -1,5 +1,6 @@
 #include "quant.hpp"
 #include "analysis.hpp"
+#include "terminal_ui.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -466,12 +467,21 @@ bool replay(Account& account, const History& history) {
 }
 
 void status(const Account& account, const std::string& mode) {
-    std::cout << "\n" << (mode == "demo" ? "SYNTHETIC NSE-STYLE REPLAY" : mode == "csv" ? "USER DATA REPLAY" : "EXTERNAL DATA / LOCAL PAPER") << "   |   " << (account.date.empty()?"Not started":account.date) << "   |   " << (account.halted?"RISK HALTED":"PAPER ENABLED") << '\n';
-    std::cout << "Equity INR " << money(equity(account)) << "  |  Cash INR " << money(account.cash) << "  |  Return " << pct(equity(account)/account.capital-1) << "  |  Max DD " << pct(account.max_drawdown) << '\n';
-    std::cout << "Watchlist: "; for (const auto& symbol:account.watch) std::cout << symbol << ' '; std::cout << '\n';
-    std::cout << std::left << std::setw(16) << "POSITION" << std::right << std::setw(10) << "SHARES" << std::setw(16) << "AVG COST" << std::setw(16) << "MARK" << std::setw(16) << "P&L INR" << '\n';
-    for (const auto& [symbol,pos]:account.positions) std::cout << std::left << std::setw(16) << symbol << std::right << std::setw(10) << pos.shares << std::setw(16) << money(pos.cost) << std::setw(16) << money(pos.mark) << std::setw(16) << money(pos.shares*(pos.mark-pos.cost)) << '\n';
-    std::cout << "Paper fills: " << account.fills.size() << "\n\n";
+    terminal::Panel panel;
+    const std::string mode_name=mode=="demo"?"SYNTHETIC NSE-STYLE REPLAY":mode=="csv"?"USER DATA REPLAY":"EXTERNAL DATA / LOCAL PAPER";
+    panel.title("LF/HFT  |  PAPER PORTFOLIO",mode_name+"  |  "+(account.date.empty()?"Not started":account.date));
+    panel.line(account.halted?"RISK HALTED":"PAPER ENABLED",account.halted?terminal::Tone::negative:terminal::Tone::positive);
+    panel.pair("Equity INR "+money(equity(account)),"Cash INR "+money(account.cash));
+    const double total_return=equity(account)/account.capital-1;
+    const std::string gain=(total_return>0?"+":"")+pct(total_return);
+    panel.pair("Total return "+gain,"Max drawdown "+pct(account.max_drawdown),terminal::Panel::value_tone(gain));
+    std::string watch="Watchlist: ";for(const auto& symbol:account.watch){watch+=symbol;watch+=' ';}panel.line(watch);
+    panel.section("OPEN POSITIONS");
+    std::vector<std::vector<std::string>> rows;
+    for(const auto& [symbol,pos]:account.positions){const double pnl=pos.shares*(pos.mark-pos.cost);rows.push_back({symbol,std::to_string(pos.shares),money(pos.cost),money(pos.mark),(pnl>0?"+":"")+money(pnl)});}
+    if(rows.empty())panel.line("No open paper positions.",terminal::Tone::muted);
+    else panel.table({"Position","Shares","Avg cost","Mark","P&L INR"},rows);
+    panel.line("Paper fills: "+std::to_string(account.fills.size()));panel.rule();
 }
 void analyze(const Account& account, const History& history, bool backtest) {
     if (account.date.empty()) throw std::runtime_error("Start replay or refresh live data first");
@@ -559,48 +569,36 @@ int bridge(const std::vector<std::string>& args) {
 }
 
 void help() {
-    std::cout << "\n  LF / HFT   |   INDIA EQUITY RESEARCH TERMINAL\n"
-              << "  Daily statistical signals, native C++ paper engine, INR accounting\n\n"
-              << "  analyze                   Guided stock research and Monte Carlo scenarios\n"
-              << "  wizard                    ML investment wizard (symbol + holding period)\n"
-              << "  wizard TCS 1m             Fit, validate and simulate a one-month cash-equity trade\n"
-              << "  ml-data \"FILE.csv\"        Copy authorized adjusted OHLCV training history locally\n"
-              << "  ml-factors \"FILE.csv\"     Copy dated company and macro training factors locally\n"
-              << "  macro-refresh             Refresh official macroeconomic training series\n"
-              << "  ml-paper                  Review prospective wizard paper forecasts and matured outcomes\n"
-              << "  analyze TCS SHORT 1m 100000  Quick one-month investment analysis\n"
-              << "  filing SYMBOL              Import an official XBRL financial statement\n"
-              << "  status                    Account and watchlist\n"
-              << "  capital INR               Set initial paper capital before first session\n"
-              << "  add SYMBOL / remove SYMBOL  Manage watchlist (close holdings before removal)\n"
-              << "  watchlist SYMBOL ...      Replace watchlist\n"
-              << "  mode demo|csv|feed         Switch independent paper accounts\n"
-              << "  import \"FILE.csv\"         Import licensed/user OHLCV replay data\n"
-              << "  import-nse \"FOLDER\" [\"ADJUSTMENTS.csv\"]  Import local NSE cash Bhavcopy CSVs for current watchlist\n"
-              << "  signals / backtest        Model estimates and chronological evaluation\n"
-              << "  step [N]                  Replay N unseen sessions\n"
-              << "  run [N]                   Autonomous replay; feed mode polls N times\n"
-              << "  auto                      Continuous feed polling (Ctrl+C to stop)\n"
-              << "  refresh                   Read authorized feed and daily rebalance\n"
-              << "  config [KEY VALUE]        View or update model / risk settings\n"
-              << "  trades                    Paper execution ledger\n"
-              << "  decisions [N]             Latest recorded model forecasts\n"
-              << "  scorecard                 Matured forward paper predictions\n"
-              << "  performance               Paper equity curve and daily return statistics\n"
-              << "  market                    Index, market breadth, VIX, watchlist screen\n"
-              << "  nse tools                 Discover both official MCP tool catalogs\n"
-              << "  nse call live|eod TOOL    Invoke discovered tool with data/nse_request.json\n"
-              << "  nse quote SYMBOL          Delayed NSE cash-market research quote\n"
-              << "  nse watch                 Quotes for current watchlist\n"
-              << "  nse history SYMBOL [MONTHS] [END]  Daily research (max 3 months)\n"
-              << "  nse breadth               Latest NSE market breadth\n"
-              << "  nse index NIFTY 50        Delayed index quote\n"
-              << "  nse movers / status       Delayed movers and source freshness\n"
-              << "  nse actions SYMBOL        Corporate action research\n"
-              << "  nse search TEXT           Look up NSE symbols\n"
-              << "  research SYMBOL           NSE quote, breadth, trend, volume, actions, news\n"
-              << "  news SYMBOL               Public-source headline research\n"
-              << "  help / quit               Commands / exit\n\n";
+    terminal::Panel panel;
+    panel.title("LF/HFT  |  COMMAND REFERENCE","India equity research and paper trading");
+    panel.section("INVESTMENT & MARKET RESEARCH");
+    panel.line("wizard TCS 1m                 ML investment dashboard");
+    panel.line("analyze TCS SHORT 1m 100000  Manual Monte Carlo scenarios");
+    panel.line("market                       Index, breadth, VIX and watchlist");
+    panel.line("research SYMBOL / news SYMBOL   Research and headlines");
+    panel.line("ml-paper                     Prospective forecast scorecard");
+    panel.section("DATA & TRAINING SETUP");
+    panel.line("ml-data FILE.csv              Authorized OHLCV history");
+    panel.line("ml-factors FILE.csv           Dated company and macro factors");
+    panel.line("macro-refresh / filing SYMBOL   Macro data / official XBRL import");
+    panel.line("import FILE.csv               Authorized replay data");
+    panel.line("import-nse FOLDER [ADJUSTMENTS.csv]   Local NSE cash Bhavcopy files");
+    panel.section("PAPER PORTFOLIO & REPLAY");
+    panel.line("status / performance         Portfolio and equity performance");
+    panel.line("capital INR / config [KEY VALUE]    Capital and risk settings");
+    panel.line("watchlist SYMBOL ... / add SYMBOL / remove SYMBOL");
+    panel.line("mode demo|csv|feed            Independent paper accounts");
+    panel.line("step [N] / run [N]            Replay or poll feed");
+    panel.line("refresh / auto                Refresh feed / continuous polling");
+    panel.line("signals / backtest            Daily model and walk-forward results");
+    panel.line("trades / decisions [N] / scorecard    Paper records and scores");
+    panel.section("NSE INFORMATIONAL TOOLS");
+    panel.line("nse tools / nse call live|eod TOOL   Tool catalog or request");
+    panel.line("nse quote SYMBOL / nse watch       Delayed cash quotes");
+    panel.line("nse history SYMBOL [MONTHS] [END]  Completed daily data (max 3m)");
+    panel.line("nse breadth / nse index NIFTY 50 / nse movers / nse status");
+    panel.line("nse actions SYMBOL / nse search TEXT");
+    panel.rule();panel.line("help       Full command reference     quit       Exit terminal");
 }
 
 void feed_refresh(Account& account, std::chrono::system_clock::time_point now = std::chrono::system_clock::now()) {
@@ -818,9 +816,17 @@ int main(int argc,char** argv) {
             std::ostringstream line; for(int i=1;i<argc;++i) { if(i>1) line << ' '; if(std::string(argv[i]).find(' ')!=std::string::npos) line << std::quoted(std::string(argv[i]),'"','\0'); else line << argv[i]; }
             execute(line.str());
         } else {
-            help(); status(account,mode);
+            status(account,mode);
+            terminal::Panel home;
+            home.section("QUICK START");
+            home.line("wizard TCS 1m         Stock investment analysis");
+            home.line("market                Market overview and watchlist");
+            home.line("ml-paper              Model paper-trading scorecard");
+            home.line("help                  All commands   |   quit to exit");
             std::string line;
-            while (std::cout << "lfhft[" << mode << "]> " && std::getline(std::cin,line)) {
+            for(;;){
+                home.text("\nlfhft["+mode+"]> ",terminal::Tone::heading);std::cout<<std::flush;
+                if(!std::getline(std::cin,line))break;
                 try { if (!execute(line)) break; } catch(const std::exception& error) { std::cerr << "ERROR: " << error.what() << '\n'; }
             }
         }

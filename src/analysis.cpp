@@ -1,5 +1,6 @@
 #include "analysis.hpp"
 #include "scenario.hpp"
+#include "terminal_ui.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -32,6 +33,8 @@ std::string trim(std::string s) {
 std::string upper(std::string s){for(char& c:s)c=static_cast<char>(std::toupper(static_cast<unsigned char>(c)));return s;}
 std::string money(double value){std::ostringstream out;out<<std::fixed<<std::setprecision(2)<<value;return out.str();}
 std::string percent(double value){return money(value*100)+"%";}
+std::string signed_percent(double value){return (value>0?"+":"")+percent(value);}
+std::string signed_money(double value){return (value>0?"+":"")+money(value);}
 std::string id(){static unsigned sequence=0;const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();return std::to_string(ms)+"-"+std::to_string(++sequence);}
 bool valid_symbol(const std::string& s){return std::regex_match(s,std::regex("[A-Z0-9][A-Z0-9&._-]{0,24}"));}
 
@@ -155,6 +158,68 @@ void report_scenarios(std::ostream& output,const Dossier& dossier,const scenario
     if(duration=="LONG")valuation_sensitivity(output,dossier,a);
 }
 
+void scenario_dashboard(const Dossier& d,const scenario::Assumptions& a,const std::string& holding,const std::vector<scenario::Result>& results,const fs::path& file){
+    terminal::Panel panel;const auto& base=results.front();
+    panel.title("LF/HFT  |  SCENARIO DASHBOARD",d.symbol+"  |  "+d.company+"  |  "+holding+" ("+std::to_string(a.sessions)+" sessions)");
+    panel.pair("Reference INR "+money(a.price),"Capital INR "+money(a.capital));
+    panel.pair("Median P/L INR "+signed_money(base.median),"Loss chance "+percent(base.loss_probability),terminal::Panel::value_tone(signed_money(base.median)),terminal::Tone::warning);
+    panel.pair("Mean P/L INR "+signed_money(base.mean),"Worst 5% avg INR "+signed_money(base.tail_mean));
+    panel.line("Illustrative assumptions | "+std::to_string(a.paths)+" paths/case | growth "+signed_percent(a.annual_return)+"/yr | volatility "+percent(a.annual_volatility));
+    panel.line("P05 / median / P95 share price: INR "+money(base.price_p05)+" / "+money(base.price_median)+" / "+money(base.price_p95));
+    panel.section("STRESS CASES  |  NET P/L IN INR");
+    std::vector<std::vector<std::string>> rows;
+    for(const auto& r:results)rows.push_back({r.stress.name,signed_money(r.p05),signed_money(r.median),signed_money(r.p95),percent(r.loss_probability)});
+    panel.table({"Scenario","Low 5%","Median","High 95%","Loss odds"},rows);
+    panel.pair("10% drawdown "+percent(base.drawdown_probability),"Shares "+std::to_string(base.shares));
+    panel.line("Fundamentals: "+std::string(d.fundamentals?"verified period available":"missing or stale")+" | Full assumptions and research in report.",terminal::Tone::muted);
+    panel.rule();panel.line("Report: "+file.string());
+}
+
+std::string research_line(const Dossier& dossier,const std::string& prefix){
+    std::istringstream input(dossier.text);std::string line;
+    while(std::getline(input,line)){line=trim(std::move(line));if(line.starts_with(prefix))return line;}
+    return {};
+}
+
+void wizard_dashboard(const Dossier& d,const factor::Forecast& f,const std::string& holding,int sessions,bool official_price,const std::string& source,const std::vector<scenario::Result>& neutral,const std::map<std::string,std::string>& macro,int macro_status,const fs::path& file){
+    terminal::Panel panel;
+    panel.title("LF/HFT  |  INVESTMENT DASHBOARD",d.symbol+"  |  "+d.company+"  |  "+holding+" ("+std::to_string(sessions)+" sessions)");
+    panel.line("DECISION  "+f.decision+" | "+f.reason,terminal::Panel::value_tone(f.decision));
+    panel.pair("Price INR "+(d.price?money(*d.price):"N/A"),(official_price?"NSE ":"Local ")+(d.asof.empty()?std::string("date unavailable"):d.asof));
+    panel.pair("Financials: "+std::string(d.fundamentals?"verified":"data gap"),"Training: "+std::string(source.empty()?"missing":"local history"));
+    if(f.fitted){
+        const auto& base=f.scenarios.front();const auto price=[&](double r){return *d.price*(1+r)*(1+f.cost_fraction)/(1-f.cost_fraction);};
+        panel.section(f.validated?"VALIDATED MODEL OUTCOMES  |  NET RETURNS":"CONDITIONAL MODEL OUTCOMES  |  NET RETURNS");
+        panel.pair("Mean "+signed_percent(base.average)+" | Median "+signed_percent(base.median),"Profit chance "+percent(1-base.loss_chance),terminal::Panel::value_tone(signed_percent(base.median)));
+        panel.line("INR/share Low 5% "+money(price(base.low))+" | Median "+money(price(base.median))+" | High 95% "+money(price(base.high)));
+        panel.pair("Worst 5% average "+signed_percent(base.tail_loss),"10% drawdown odds "+percent(base.drawdown_chance));
+        panel.line(std::string(f.decision=="CONSIDER ENTRY"?"Paper levels":"Conditional levels")+" INR: P75 "+money(price(base.target75))+" | P90 "+money(price(base.target90))+" | review "+money(*d.price*(1+base.adverse10)));
+        if(f.decision=="CONSIDER ENTRY")panel.line("Illustrative entry ceiling INR "+money(price(base.median)*(1-f.cost_fraction)/(1+f.cost_fraction)/1.02)+" (2% buffer)");
+        panel.pair("Held-out skill "+signed_percent(f.skill)+" | win lower "+(f.independent_entry_signals?percent(f.heldout_win_lower):"N/A"),f.risk_off?"Regime: risk-off":"Regime: no confirmed risk-off");
+        std::vector<std::vector<std::string>> rows;
+        for(const auto& s:f.scenarios)rows.push_back({s.name,signed_percent(s.low),signed_percent(s.median),signed_percent(s.high),percent(s.loss_chance)});
+        panel.section("STRESS TESTS  |  NET RETURN");panel.table({"Scenario","Low 5%","Median","High 95%","Loss odds"},rows);
+    }else if(!neutral.empty()){
+        const auto& b=neutral.front();
+        panel.section("ILLUSTRATIVE SCENARIOS  |  ZERO ASSUMED DRIFT");
+        panel.line("INR/share Low 5% "+money(b.price_p05)+" | Median "+money(b.price_median)+" | High 95% "+money(b.price_p95));
+        panel.pair("Mean after-cost value INR "+money(*d.price+b.mean/b.shares),"Loss chance "+percent(b.loss_probability));
+        panel.line("NSE historical volatility "+percent(*d.volatility/100)+" | Learned entry targets unavailable",terminal::Tone::warning);
+        std::vector<std::vector<std::string>> rows;
+        for(const auto& r:neutral)rows.push_back({r.stress.name,money(r.price_p05),money(r.price_median),money(r.price_p95),percent(r.loss_probability)});
+        panel.table({"Scenario","Low 5%","Median","High 95%","Loss odds"},rows);
+    }else panel.line("No usable probability distribution. A verified price and model or volatility are required.",terminal::Tone::warning);
+    panel.section("MARKET CONTEXT  |  COMMODITIES IN USD");
+    const auto value=[&](const std::string& name){const auto found=macro.find(name);return found==macro.end()?std::string("N/A"):found->second;};
+    panel.line("RBI "+value("repo_rate")+" | Fed "+value("fed_rate")+" | USD/INR "+value("usd_inr")+" | Gold "+value("gold_usd")+" | Brent "+value("oil_usd"));
+    const auto technical=research_line(d,"RSI-14 ");
+    if(!technical.empty())panel.line(technical+(d.volatility?" | NSE annual vol "+percent(*d.volatility/100):""));
+    else if(d.volatility)panel.line("NSE annual realized volatility "+percent(*d.volatility/100));
+    if(d.annual_eps&&*d.annual_eps>0&&d.price)panel.pair("FY EPS INR "+money(*d.annual_eps),"Reported P/E "+money(*d.price/(*d.annual_eps))+"x");
+    if(macro_status!=0)panel.line("Macro refresh incomplete. Dated cache values shown where available.",terminal::Tone::warning);
+    panel.rule();panel.line("Full report: "+file.string());
+}
+
 struct PaperForecast {std::string symbol,date,decision;int sessions=0;double low=0,median=0,high=0,probability=0,cost=0;};
 const fs::path journal="data/ml_paper.csv";
 constexpr const char* journal_header="symbol,signal_date,sessions,decision,p05,median,p95,profit_probability,cost_fraction";
@@ -183,21 +248,24 @@ bool record_paper(const std::string& symbol,const std::string& date,const factor
 
 void paper_results(const factor::History& history,std::ostream& out){
     const auto rows=read_journal();std::size_t matured=0,entries=0,profitable=0,covered=0;double total=0,mae=0;
-    out<<"\nPROSPECTIVE ML PAPER FORECASTS | fixed holding period, next completed open\n";
+    std::vector<std::vector<std::string>> display_rows;
     for(const auto& r:rows){
-        out<<r.date<<" | "<<r.symbol<<" | "<<r.sessions<<" sessions | "<<r.decision<<" | predicted median "<<percent(r.median);
-        if(!history.contains(r.symbol)){out<<" | awaiting authorized history\n";continue;}
+        std::vector<std::string> row{r.date,r.symbol,std::to_string(r.sessions),r.decision,signed_percent(r.median)};
+        if(!history.contains(r.symbol)){row.push_back("No history");row.push_back("N/A");display_rows.push_back(std::move(row));continue;}
         const auto& bars=history.at(r.symbol);const auto first=std::upper_bound(bars.begin(),bars.end(),r.date,[](const std::string& d,const quant::Bar& b){return d<b.date;});
-        if(bars.end()-first<r.sessions){out<<" | pending maturity\n";continue;}
+        if(bars.end()-first<r.sessions){row.push_back("Pending");row.push_back("N/A");display_rows.push_back(std::move(row));continue;}
         const auto& last=*(first+r.sessions-1);const double pnl=last.close/first->open*(1-r.cost)/(1+r.cost)-1;
-        out<<" | realized "<<percent(pnl)<<" ("<<first->date<<" to "<<last.date<<")\n";
+        row.push_back(signed_percent(pnl));row.push_back(first->date+" to "+last.date);display_rows.push_back(std::move(row));
         ++matured;covered+=pnl>=r.low&&pnl<=r.high;mae+=std::abs(pnl-r.median);
         if(r.decision=="ENTRY"){++entries;profitable+=pnl>0;total+=pnl;}
     }
-    out<<"Recorded "<<rows.size()<<" | mature "<<matured<<" | simulated entries "<<entries<<'\n';
-    if(matured)out<<"Median forecast MAE "<<percent(mae/matured)<<" | P05-P95 realized coverage "<<percent(static_cast<double>(covered)/matured)<<'\n';
-    if(entries)out<<"Paper entry win rate "<<percent(static_cast<double>(profitable)/entries)<<" | mean net return per entry "<<percent(total/entries)<<'\n';
-    out<<"Each entry is a hypothetical single-security, fixed-horizon trade. Refresh the authorized OHLCV dataset as outcomes mature.\n";
+    terminal::Panel panel(out);panel.title("LF/HFT  |  PAPER FORECAST SCORECARD","Fixed holding period | next completed open");
+    panel.line("Recorded "+std::to_string(rows.size())+" | mature "+std::to_string(matured)+" | simulated entries "+std::to_string(entries));
+    if(entries)panel.pair("Paper entry win rate "+percent(static_cast<double>(profitable)/entries),"Mean entry return "+signed_percent(total/entries));
+    if(matured)panel.pair("Median forecast MAE "+percent(mae/matured),"P05-P95 coverage "+percent(static_cast<double>(covered)/matured));
+    if(display_rows.empty())panel.line("No paper forecasts recorded yet.",terminal::Tone::muted);
+    else{panel.section("FORECAST JOURNAL");panel.table({"Date","Symbol","Days","Decision","Pred. med.","Realized","Trade window"},display_rows);}
+    panel.rule();panel.line("Hypothetical single-security entries. Refresh authorized OHLCV as outcomes mature.",terminal::Tone::muted);
 }
 
 void import_filing(const std::vector<std::string>& args,std::istream& input,const Bridge& bridge) {
@@ -275,7 +343,7 @@ void run(const std::vector<std::string>& args,std::istream& input,const Bridge& 
     fs::create_directories("data/reports");
     const fs::path file="data/reports/"+d.symbol+"-"+id()+".txt";
     {std::ofstream out(file);if(!out)throw std::runtime_error("Cannot save scenario report");out<<report;out.close();if(!out)throw std::runtime_error("Scenario report write failed");}
-    std::cout<<'\n'<<report<<"\nSaved report: "<<fs::absolute(file).string()<<"\n";
+    scenario_dashboard(d,a,holding,results,file);
 }
 
 void wizard(const std::vector<std::string>& args,std::istream& input,const Bridge& bridge,double cost_bps,const factor::History& history,const std::string& source) {
@@ -312,6 +380,7 @@ void wizard(const std::vector<std::string>& args,std::istream& input,const Bridg
     std::ostringstream out;
     out<<"\nML INVESTMENT WIZARD | "<<d.symbol<<" | "<<d.company<<"\nHolding: "<<holding<<" ("<<sessions<<" trading sessions) | Aggressive risk | Cash equity | "<<asof<<" IST\n";
     factor::Forecast f;
+    std::vector<scenario::Result> neutral;
     if(d.price&&*d.price>0){
         std::cout<<"Fitting horizon-specific regression and boosted trees, validating chronologically, and simulating conditional outcomes...\n"<<std::flush;
         f=factor::forecast(history,points,d.symbol,asof,sessions,*d.price,cost_bps,!source.empty(),source);
@@ -358,24 +427,25 @@ void wizard(const std::vector<std::string>& args,std::istream& input,const Bridg
         out<<"Stress shifts are hypothetical; Changed counts directly perturbed learned features. Residual resampling preserves historical error scale using the higher of recent and held-out volatility. The risk-off scenario adds a 10% adverse price gap after entry. A confirmed declining regime caps predicted drift at the decayed current trend except in the explicit business-upside scenario. Longer projections decay the learned drift and resample blocks. Historical dependence, future regime changes, dividends and execution uncertainty are incompletely represented.\n";
     }else if(d.price&&d.volatility){
         scenario::Assumptions a;a.price=*d.price;a.capital=std::max(100000.0,*d.price*2);a.sessions=sessions;a.cost_bps=cost_bps;a.annual_volatility=*d.volatility/100;
-        const auto results=scenario::run(a);const auto& b=results.front();
+        neutral=scenario::run(a);const auto& b=neutral.front();
         out<<"\nILLUSTRATIVE NEUTRAL SCENARIOS | zero assumed price drift, NSE historical volatility "<<percent(a.annual_volatility)<<"\n"
            <<"Base INR/share P05 "<<money(b.price_p05)<<" | median "<<money(b.price_median)<<" | mean after cost equivalent "<<money(*d.price+b.mean/b.shares)<<" | P95 "<<money(b.price_p95)<<"\n"
            <<"Base loss chance "<<percent(b.loss_probability)<<". Learned trade targets require the validation gates.\n";
-        for(const auto& r:results)out<<"  "<<r.stress.name<<" | P05 "<<money(r.price_p05)<<" | median "<<money(r.price_median)<<" | P95 "<<money(r.price_p95)<<" | loss odds "<<percent(r.loss_probability)<<'\n';
+        for(const auto& r:neutral)out<<"  "<<r.stress.name<<" | P05 "<<money(r.price_p05)<<" | median "<<money(r.price_median)<<" | P95 "<<money(r.price_p95)<<" | loss odds "<<percent(r.loss_probability)<<'\n';
         if(duration=="LONG")valuation_sensitivity(out,d,a);
     }else out<<"\nScenario probabilities unavailable without a usable model or verified volatility.\n";
     out<<"\nDATA REQUIREMENTS\nLocal licensed/authorized adjusted OHLCV: ml-data FILE. Point-in-time company factors: ml-factors FILE. A single year supports limited short-horizon learning; five-year forecasts need much longer independent history.\n";
     out<<"\nEXTERNAL MARKET CONDITIONS | latest available macro observations\n";
     const auto date_at=[&](int lag){const year_month_day value{sys_days{date}-days(lag)};std::ostringstream s;s<<int(value.year())<<'-'<<std::setfill('0')<<std::setw(2)<<unsigned(value.month())<<'-'<<std::setw(2)<<unsigned(value.day());return s.str();};
     const auto latest=[&](const std::string& name,const std::string& cutoff,const std::string& oldest){const factor::Point* result=nullptr;for(const auto& point:points)if(point.symbol=="GLOBAL"&&point.name==name&&point.date<=cutoff&&point.date>=oldest&&(!result||point.date>result->date))result=&point;return result;};
+    std::map<std::string,std::string> macro_display;
     for(const auto* name:{"repo_rate","fed_rate","gold_usd","oil_usd","copper_usd","aluminum_usd","coal_usd","usd_inr","rbi_meeting_30d","fed_meeting_30d"}){
         const std::string key=name;const bool rate=key=="repo_rate"||key=="fed_rate",meeting=key.ends_with("meeting_30d");const int age=meeting?3:rate?21:key=="usd_inr"?14:80;
         const auto* current=latest(key,asof,date_at(age));
         out<<"  "<<key<<" | ";
         if(!current){out<<"unavailable or stale\n";continue;}
         if(meeting)out<<(current->value>0?"scheduled decision within 30 days":"no scheduled decision within 30 days");
-        else{out<<money(current->value)<<(rate?"%":"");const int lookback=key=="usd_inr"?30:90;const auto* prior=latest(key,date_at(lookback),date_at(lookback+age));if(prior&&(rate||prior->value>0))out<<" | "<<lookback<<"d change "<<(rate?money(current->value-prior->value)+" pp":percent(current->value/prior->value-1));}
+        else{macro_display[key]=money(current->value)+(rate?"%":"");out<<macro_display[key];const int lookback=key=="usd_inr"?30:90;const auto* prior=latest(key,date_at(lookback),date_at(lookback+age));if(prior&&(rate||prior->value>0))out<<" | "<<lookback<<"d change "<<(rate?money(current->value-prior->value)+" pp":percent(current->value/prior->value-1));}
         out<<" | available "<<current->date<<'\n';
     }
     if(macro_status!=0)out<<"Macro refresh failed; available cached observations were used.\n";
@@ -385,6 +455,6 @@ void wizard(const std::vector<std::string>& args,std::istream& input,const Bridg
     if(f.fitted&&official_price&&!source.empty())out<<"\nProspective paper forecast: "<<(record_paper(d.symbol,asof,f)?"recorded":"already recorded for this symbol/date/horizon")<<". Review outcomes using ml-paper.\n";
     fs::create_directories("data/reports");const fs::path file="data/reports/"+d.symbol+"-wizard-"+id()+".txt";
     std::ofstream report(file);report<<out.str();report.close();if(!report)throw std::runtime_error("Could not save ML wizard report");
-    std::cout<<out.str()<<"\nSaved report: "<<fs::absolute(file).string()<<'\n';
+    wizard_dashboard(d,f,holding,sessions,official_price,source,neutral,macro_display,macro_status,file);
 }
 }
