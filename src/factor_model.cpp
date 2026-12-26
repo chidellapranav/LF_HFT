@@ -198,6 +198,12 @@ void assess_regime(Forecast& f,const Vec& current,const Model& m,const Validatio
     const bool declining=f.market_trend_20<0&&f.market_trend_60<0&&(get("momentum_20")<0||get("momentum_60")<0);
     const bool sudden_decline=f.market_trend_20 < -f.volatility_floor*std::sqrt(20.0)&&get("momentum_20")<0;
     f.risk_off=declining||sudden_decline;
+    // Integrate the observed 20/60-session mean daily market drift with the existing 63-session decay.
+    // This is a conservative scenario continuation assumption, not an additional fitted return target.
+    if(f.risk_off){
+        const double daily_drift=std::min(0.0,(f.market_trend_20/20+f.market_trend_60/60)/2);
+        f.regime_drift_cap=daily_drift*63*(-std::expm1(-static_cast<double>(f.modeled_sessions)/63));
+    }
     const std::set<std::string_view> regime_features={"momentum_20","momentum_60","market_momentum_20","market_momentum_60","volatility_ratio","repo_change_90d","fed_change_90d","usd_inr_change_30d"};
     for(std::size_t i=0;i<m.d.cols.size();++i){const auto col=m.d.cols[i];if(known(current[col])&&regime_features.contains(schema[col].name))f.max_regime_z=std::max(f.max_regime_z,std::abs((current[col]-m.d.mean[i])/m.d.scale[i]));}
     f.regime_outside=f.max_regime_z>3.5;
@@ -219,11 +225,10 @@ const std::vector<Shock> shocks={
  {"Risk-off / weaker rupee",{{"gold_change_90d",.15},{"usd_inr_change_30d",.05},{"market_momentum_20",-.10}},1.35,-.1053605156578263},
  {"High uncertainty",{},1.5}
 };
-StressResult simulate(const Model& m,const Vec& current,const Validation& v,int requested,int step,double cost,int paths,const Shock& shock,double volatility_floor,bool risk_off){
+StressResult simulate(const Model& m,const Vec& current,const Validation& v,int requested,int step,double cost,int paths,const Shock& shock,double volatility_floor,bool risk_off,double regime_drift_cap){
     Vec altered=current;std::size_t changed=0;for(const auto& [name,delta]:shock.changes){const auto j=index_of(name);if(j<altered.size()&&known(altered[j])&&std::find(m.d.cols.begin(),m.d.cols.end(),j)!=m.d.cols.end()){altered[j]+=delta;++changed;}}
     interactions(altered);double expected=shock.gap<0?std::min(predict(m,altered),predict(m,current)):predict(m,altered);
-    // A confirmed declining regime supplies no reliable evidence for extrapolating positive drift.
-    if(risk_off&&!shock.upside)expected=std::min(0.0,expected);
+    if(risk_off&&!shock.upside)expected=std::min(regime_drift_cap,expected);
     const double round_trip=cost/10000;Vec outcomes, adverse;outcomes.reserve(paths);adverse.reserve(paths);
     std::mt19937_64 rng(2026);std::uniform_int_distribution<std::size_t> draw(0,v.residuals.size()-1);std::size_t losses=0,drawdowns=0;
     for(int i=0;i<paths;++i){double log_return=shock.gap,low=std::min(0.0,shock.gap),peak=0,max_dd=1-std::exp(low);for(int start=0;start<requested;start+=step){const double frac=std::min(step,requested-start)/static_cast<double>(step);const auto k=draw(rng);const double vol=std::max(volatility_floor,v.volatilities[k]);const double decay=std::exp(-static_cast<double>(start)/63);const auto increment=expected*decay*frac+v.residuals[k]*vol*shock.dispersion*std::sqrt(frac);const double excursion=v.adverse[k]*vol*shock.dispersion*std::sqrt(frac);const double path_low=std::min({log_return,log_return+excursion,log_return+increment});low=std::min(low,path_low);max_dd=std::max(max_dd,1-std::exp(std::min(0.0,path_low-peak)));log_return+=increment;peak=std::max(peak,log_return);}
@@ -262,7 +267,7 @@ Forecast forecast(const History& history,const std::vector<Point>& points,const 
     assess_regime(f,current,model,val,bars,count,cost_bps);
     f.fitted=true;
     for(const auto& shock:shocks){
-        auto simulated=simulate(model,current,val,sessions,f.modeled_sessions,cost_bps,paths,shock,f.volatility_floor,f.risk_off);
+        auto simulated=simulate(model,current,val,sessions,f.modeled_sessions,cost_bps,paths,shock,f.volatility_floor,f.risk_off,f.regime_drift_cap);
         if(shock.gap<0)f.risk_off_tail_loss=simulated.tail_loss;
         f.scenarios.push_back(std::move(simulated));
     }

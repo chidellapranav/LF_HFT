@@ -24,7 +24,7 @@ struct Forecast {
     double model_mae=0, baseline_mae=0, direction_accuracy=0, skill=0, ridge_weight=1, reference_price=0, cost_fraction=0;
     std::size_t independent_entry_signals=0;
     double heldout_trade_mean=0, heldout_trade_win_rate=0, training_fraction=1;
-    double heldout_win_lower=0, market_trend_20=0, market_trend_60=0, volatility_floor=0, max_regime_z=0, short_confirmation=0, risk_off_tail_loss=0;
+    double heldout_win_lower=0, market_trend_20=0, market_trend_60=0, volatility_floor=0, max_regime_z=0, short_confirmation=0, risk_off_tail_loss=0, regime_drift_cap=0;
     bool broad_market_available=false, risk_off=false, regime_outside=false, short_confirmation_ready=false;
     std::vector<FeatureEffect> effects;
     std::vector<std::string> gaps;

@@ -57,7 +57,7 @@ int main() {
         for(std::size_t i=bars.size()-60;i<bars.size();++i){const double open=price;price*=.995;bars[i].open=open;bars[i].close=price;bars[i].high=open*1.001;bars[i].low=price*.999;}
     }
     const auto risk_off=factor::forecast(declining,model_points,"TCS",model_bars.back().date,21,declining.at("TCS").back().close,20,true,"isolated declining fixture",model_paths);
-    assert(risk_off.fitted&&risk_off.risk_off&&risk_off.market_trend_20<0&&risk_off.market_trend_60<0&&risk_off.decision!="CONSIDER ENTRY");
+    assert(risk_off.fitted&&risk_off.risk_off&&risk_off.market_trend_20<0&&risk_off.market_trend_60<0&&risk_off.regime_drift_cap<0&&risk_off.decision!="CONSIDER ENTRY");
     const auto long_term=factor::forecast(model_history,model_points,"TCS",model_bars.back().date,1260,model_bars.back().close,20,false,"synthetic",model_paths);
     assert(long_term.fitted&&!long_term.direct&&long_term.modeled_sessions==21&&long_term.decision=="WAIT");
     assert(!factor::forecast({}, {}, "TCS", "2026-12-26", 21, 100, 20, true, "empty", 500).fitted);
