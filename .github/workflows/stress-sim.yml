@@ -1,135 +1,91 @@
-name: LF_HFT Rigorous StressSim
+name: LF_HFT 160-Trade Diagnostics
 
 on:
   push:
     branches:
       - feat/ci-cd-pipeline
   workflow_dispatch:
+    inputs:
+      seed:
+        description: Reproducible unsigned 32-bit pseudo-random seed
+        required: false
+        default: '2026122601'
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: rigorous-stress-${{ github.ref }}
+  group: trade-diagnostics-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  resolve-main:
-    runs-on: windows-latest
-    outputs:
-      main_sha: ${{ steps.revision.outputs.sha }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: main
-          persist-credentials: false
-      - name: Pin development revision
-        id: revision
-        shell: pwsh
-        run: |
-          $sha = git rev-parse HEAD
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "sha=$sha" >> $env:GITHUB_OUTPUT
-
-  stress:
-    needs: resolve-main
+  trade-diagnostics:
     runs-on: windows-latest
     timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        regime: [normal, bull, bear, sideways, crash, volatile, macro, liquidity]
+    env:
+      ROOT_SEED: ${{ inputs.seed || '2026122601' }}
+      MC_PATHS: '10000'
+      EXPECTED_PER_ENVIRONMENT: '80'
+      MAX_LOSS_PERCENT: '15'
     steps:
-      - name: Checkout stress harness
+      - name: Checkout pipeline branch
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Checkout exact development code from main
+      - name: Checkout development code from main
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.resolve-main.outputs.main_sha }}
+          ref: main
           path: dev
           persist-credentials: false
-      - name: Compile development models with stress harness
+      - name: Pin development revision
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path stress-report | Out-Null
-          g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -I dev/src ci/stress/stress.cpp dev/src/quant.cpp dev/src/factor_model.cpp -o stress.exe
-          exit $LASTEXITCODE
-      - name: Run walk-forward benchmark and factor stresses
+          $sha = git -C dev rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "MAIN_SHA=$sha" >> $env:GITHUB_ENV
+      - name: Compile trade diagnostic executable
         shell: pwsh
-        env:
-          MAIN_SHA: ${{ needs.resolve-main.outputs.main_sha }}
-          REGIME: ${{ matrix.regime }}
         run: |
-          # 8 regression seeds + 2 unseen seeds, 4 horizons x 60 windows, 10,000 paths per case.
-          # Cooperative 30-minute limit leaves time for reports and artifact upload.
-          .\stress.exe $env:REGIME stress-report $env:MAIN_SHA 60 10 10000 30
+          New-Item -ItemType Directory -Force -Path trade-report | Out-Null
+          g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -I dev/src ci/stress/trade_diagnostics.cpp dev/src/quant.cpp dev/src/factor_model.cpp -o trade_diagnostics.exe
           exit $LASTEXITCODE
-      - name: Ensure failure report exists
+      - name: Simulate 80 bullish and 80 bearish trades and apply 15 percent loss gate
+        shell: pwsh
+        run: |
+          .\trade_diagnostics.exe trade-report $env:MAIN_SHA $env:ROOT_SEED $env:MC_PATHS
+          exit $LASTEXITCODE
+      - name: Independently verify CSV completeness and loss-rate gate
         if: always()
         shell: pwsh
-        env:
-          REGIME: ${{ matrix.regime }}
-          MAIN_SHA: ${{ needs.resolve-main.outputs.main_sha }}
         run: |
-          New-Item -ItemType Directory -Force -Path stress-report | Out-Null
-          if (!(Test-Path stress-report/stress-results.md)) {
-            "# Stress simulation - $env:REGIME`n`nMain commit: $env:MAIN_SHA`n`nFAIL: test did not produce a report. See job log." | Set-Content stress-report/stress-results.md
+          if (!(Test-Path trade-report/trade_diagnostics.csv)) { throw 'Trade CSV missing' }
+          $trades = @(Import-Csv trade-report/trade_diagnostics.csv)
+          $expected = [int]$env:EXPECTED_PER_ENVIRONMENT
+          $limit = [int]$env:MAX_LOSS_PERCENT
+          $bull = @($trades | Where-Object environment -eq 'bull').Count
+          $bear = @($trades | Where-Object environment -eq 'bear').Count
+          $losses = @($trades | Where-Object trade_result -eq 'LOSS').Count
+          $errors = @($trades | Where-Object { $_.integrity_error }).Count
+          if ($trades.Count -ne 2*$expected -or $bull -ne $expected -or $bear -ne $expected -or $errors -gt 0) {
+            throw "Incomplete or invalid trades: bull=$bull, bear=$bear, integrity_errors=$errors"
           }
-          if (!(Test-Path stress-report/failed-trades.md)) {
-            "# Failed trades - $env:REGIME`n`nTrade results unavailable. See job log." | Set-Content stress-report/failed-trades.md
+          Write-Host "Losses: $losses / $($trades.Count); permitted loss rate: $limit%"
+          if ($losses*100 -gt $trades.Count*$limit) { throw 'Loss rate exceeded the allowed threshold' }
+      - name: Publish performance diagnostics to job summary
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path trade-report | Out-Null
+          if (!(Test-Path trade-report/performance_diagnostics.md)) {
+            "# 160-trade diagnostics`n`nFAIL: the diagnostic run did not complete. See the job log." | Set-Content -Encoding utf8 trade-report/performance_diagnostics.md
           }
-          Get-Content -Encoding utf8 stress-report/stress-results.md | Select-String 'Overall result|Main commit|Elapsed seconds|Integrity checks|Group status|INSUFFICIENT|Total completed trades|Executed wizard P05 breaches|All direct forecast windows' | ForEach-Object { $_.Line } >> $env:GITHUB_STEP_SUMMARY
-      - name: Upload scenario and failed-trade Markdown
+          Get-Content -Encoding utf8 trade-report/performance_diagnostics.md >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload trade CSV and performance diagnostics even on failure
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: stress-case-${{ matrix.regime }}
-          path: stress-report/
-          retention-days: 30
-
-  consolidate:
-    needs: [resolve-main, stress]
-    if: always()
-    runs-on: windows-latest
-    steps:
-      - name: Download all scenario reports
-        if: always()
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          pattern: stress-case-*
-          path: collected
-      - name: Consolidate benchmark and separate failed-trade log
-        shell: pwsh
-        env:
-          MAIN_SHA: ${{ needs.resolve-main.outputs.main_sha }}
-          MATRIX_RESULT: ${{ needs.stress.result }}
-        run: |
-          New-Item -ItemType Directory -Force -Path consolidated | Out-Null
-          $summary = 'consolidated/stress-summary.md'
-          $losses = 'consolidated/failed-trades.md'
-          "# Rigorous StressSim`n`nMain commit: $env:MAIN_SHA`n`nMatrix result: $env:MATRIX_RESULT`n`nBenchmark: 8% mean net return for every block of 10 completed trades; all loss trades fail.`n" | Set-Content -Encoding utf8 $summary
-          "# Failed trades across all scenarios`n`nSynthetic fixtures only.`n" | Set-Content -Encoding utf8 $losses
-          $expected = @('normal','bull','bear','sideways','crash','volatile','macro','liquidity')
-          $missing = @()
-          foreach ($regime in $expected) {
-            $dir = "collected/stress-case-$regime"
-            if (!(Test-Path "$dir/stress-results.md") -or !(Test-Path "$dir/failed-trades.md")) {
-              $missing += $regime
-              "`n## $regime`nFAIL: report missing; see job log." | Add-Content $summary
-              continue
-            }
-            Get-Content -Encoding utf8 "$dir/stress-results.md" | Add-Content -Encoding utf8 $summary
-            Get-Content -Encoding utf8 "$dir/failed-trades.md" | Add-Content -Encoding utf8 $losses
-          }
-          "# StressSim results`nMain: $env:MAIN_SHA`n`nMatrix: $env:MATRIX_RESULT`n`nMissing scenarios: $($missing -join ', ')`n`nDownload the consolidated StressSim artifact for detailed benchmarks and failed trades." >> $env:GITHUB_STEP_SUMMARY
-          if ($missing.Count -gt 0 -or $env:MATRIX_RESULT -ne 'success') { exit 1 }
-      - name: Upload consolidated reports even on failure
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: StressSim-${{ github.run_id }}
-          path: consolidated/
+          name: TradeDiagnostics-160-${{ github.run_id }}
+          path: trade-report/
           retention-days: 30

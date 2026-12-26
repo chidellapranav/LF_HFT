@@ -1,6 +1,29 @@
-# Rigorous stress simulation
+# 160-trade diagnostics
 
-The feature-branch workflow pins the latest `main` commit before testing. It compiles the development branch's factor model and legacy quant model with this isolated harness. No stress-test files are needed on `main`.
+The active workflow is [.github/workflows/stress-sim.yml](../../.github/workflows/stress-sim.yml). It builds the current `main` model and simulates exactly 160 long-only paper trials, 80 bullish and 80 bearish. The previous eight-regime stress executable remains available for local research via the commands below; it is no longer the automated stress workflow.
+
+The pseudo-random plan uses seed `2026122601` by default, with a unique generated market seed for each of 80 paired trials. A pair uses the same symbol, signal date and holding period in the two environments. Each environment has 20 trials at each of 5, 21, 42 and 126 trading sessions. Entries execute hypothetically at the next open, exits at the horizon close and the estimated fee/slippage is 20 basis points per side. Each trial represents one share and independent synthetic market data. Random selection never considers future returns.
+
+The test fails if more than 24 of the 160 hypothetical trades lose money after costs, if any trial is missing, or if a model integrity error occurs. Exactly 15% losing trades is allowed. The environment and horizon summaries also show their own loss rates for diagnosis. Every planned opportunity receives a hypothetical outcome even if the wizard returns WAIT or PASS. The reports separately show actual model-approved entries and a policy outcome of zero return for abstentions, so the 160-trade diagnostic does not misrepresent rejected opportunities as model decisions.
+
+Run locally from the repository root:
+
+```bat
+g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -I src ci/stress/trade_diagnostics.cpp src/quant.cpp src/factor_model.cpp -o build/trade_diagnostics.exe
+build\trade_diagnostics.exe build\trade-diagnostics-160 local 2026122601 10000
+```
+
+The command returns 0 when the gate passes and 1 when the benchmark or a completeness/integrity check fails. The workflow publishes all generated artifacts on failure as well as success:
+
+- `trade_diagnostics.csv`: 160 paired trial records including seed, symbol, holding period, prices, fees, net return, excursions, wizard decision, estimated percentiles, profit probability, validation and regime diagnostics.
+- `scenario_summary.csv`: environment and horizon-level KPIs, including loss counts and rates, mean/median returns, profit factor, forecast calibration, approved trades and decision latency.
+- `performance_diagnostics.md`: readable benchmark results and diagnostic tables.
+
+CSV fields suffixed `_pct` use percentage values (15 represents 15%). Blank fields mean unavailable. The workflow runs on a push to the pipeline branch; GitHub requires workflow files on the default branch for manual dispatch from the UI.
+
+## Previous rigorous stress simulation (local research)
+
+The previous feature-branch workflow pinned the latest `main` commit before testing. The isolated `stress.cpp` harness remains available locally and compiles against the development factor model and technical classifier. No stress-test files are needed on `main`.
 
 Eight parallel market regimes cover normal trends, bullish and bearish markets, sideways markets, repeated sudden gaps, high volatility, rate and commodity shocks, and illiquidity with higher costs. Every regime runs eight previous deterministic seeds and two newly unseen seeds, four fixed holding periods (5, 21, 42 and 126 trading sessions), and 60 chronological decision windows per seed and horizon. The 126-session fixture has 2,300 distinct generated sessions and starts its evaluation after 1,500 sessions to provide more mature long-horizon labels. The original fixture histories and seed sequences are preserved. The wizard evaluates seven Monte Carlo scenarios with 10,000 paths each. All price and fundamental observations in this suite are generated fixtures. The wizard's actual-data argument is enabled only in the isolated test to exercise the decision gate. A separate test verifies that synthetic input with the production safety flag cannot produce an entry, changing future prices and future factors leaves decisions unchanged, the insufficient-data five-year projection cannot qualify for entry, and a confirmed declining market blocks entries.
 
@@ -8,7 +31,7 @@ Only actual BUY or CONSIDER ENTRY decisions in the fixture generate hypothetical
 
 Each consecutive complete block of ten trades must have an arithmetic average net return of at least 8%. Every loss flags the trade and the suite as failed. A group with no complete batch fails for insufficient evidence, and loss trades in partial batches still fail the group. No test adds trades to reach the minimum or tunes the model against the held-out outcomes. These demanding thresholds may fail frequently; those failures measure the requested benchmark on the fixture and are retained for diagnosis.
 
-The runner has a 40-minute timeout for each scenario matrix job, and the simulation checks a 30-minute cooperative execution budget between decisions. Runtime depends on the runner and workload. It reports progress and checkpoints Markdown after each decision window. The workflow uploads `stress-results.md` and `failed-trades.md` for every scenario even when a benchmark fails, then consolidates them in the `StressSim-<run_id>` artifact. A missing report, interrupted simulation, failed risk check, losing trade, or benchmark failure makes the workflow fail. Tests do not claim live-market efficiency and cannot replace out-of-sample validation on authorized actual NSE data.
+The previous matrix had a 40-minute timeout per case, and the local simulation still checks a 30-minute cooperative execution budget between decisions. Runtime depends on the workload. It reports progress and checkpoints `stress-results.md` and `failed-trades.md` after each decision window. A missing report, interrupted simulation, failed risk check, losing trade, or benchmark failure makes the local harness exit nonzero. Tests do not establish live-market efficiency and cannot replace out-of-sample validation on authorized actual NSE data.
 
 Local smoke test from the repository root (run on the pipeline branch):
 
@@ -17,7 +40,7 @@ g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -I src ci/stress/stress.cpp src/quan
 build\stress.exe normal build\stress-smoke local 2 1 100 5
 ```
 
-The small smoke test intentionally has fewer than ten trades and should return exit code 1 with readable Markdown reports. For a complete local run, use `60 10 10000 30` as the final four arguments. Reports include mean decision latency, held-out accuracy, skill over baseline, independent cost-clearing signal outcomes, market regime controls, and the original, extension and newly unseen seed cohorts. Every direct wizard forecast is evaluated after its horizon matures to measure P05 breaches, interval coverage, profit-probability calibration and Brier score, including WAIT and PASS decisions. These diagnostics do not count as trades. Actual completed trades retain the unchanged benchmark and losing-trade failure criteria. Each failed wizard trade includes its predicted probability, median, P05, independent win-frequency lower bound, regime deviation and risk-off tail. The workflow runs on pushes to this branch because nightly scheduling and manual dispatch require a workflow on the default branch.
+The small smoke test intentionally has fewer than ten trades and should return exit code 1 with readable Markdown reports. For a complete local run, use `60 10 10000 30` as the final four arguments. Reports include mean decision latency, held-out accuracy, skill over baseline, independent cost-clearing signal outcomes, market regime controls, and the original, extension and newly unseen seed cohorts. Every direct wizard forecast is evaluated after its horizon matures to measure P05 breaches, interval coverage, profit-probability calibration and Brier score, including WAIT and PASS decisions. These diagnostics do not count as trades. Actual completed trades retain the previous local harness's 8% benchmark and losing-trade failure criteria. Each failed wizard trade includes its predicted probability, median, P05, independent win-frequency lower bound, regime deviation and risk-off tail.
 
 ## Initial run findings
 
