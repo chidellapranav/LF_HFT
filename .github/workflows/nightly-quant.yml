@@ -1,0 +1,30 @@
+name: LF_HFT Nightly Quant Validation
+
+on:
+  schedule:
+    - cron: "0 22 * * 1-5" # Mon-Fri at 22:00 UTC
+  workflow_dispatch: # Manual Run button in GitHub Actions tab
+
+jobs:
+  heavy-backtest:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Build C++ Engine
+        shell: cmd
+        run: build.cmd
+
+      - name: Run Full Tests & Simulation
+        shell: cmd
+        env:
+          CI: true
+          MC_PATHS: 10000
+        run: test.cmd

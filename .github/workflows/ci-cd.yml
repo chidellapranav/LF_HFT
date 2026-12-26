@@ -1,0 +1,82 @@
+name: LF_HFT CI/CD
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  # ==========================================
+  # STAGE 1: CI (Build & Fast PR Validation)
+  # ==========================================
+  ci-build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+
+      - name: Build C++ Engine
+        shell: cmd
+        run: build.cmd
+
+      - name: Run Native, Analysis & MCP Tests
+        shell: cmd
+        env:
+          CI: true
+          MC_SEED: 42
+          MC_PATHS: 500
+        run: test.cmd
+
+      - name: Stage Distributable Files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item lfhft.cmd, src\*.mjs, src\*.ps1 -Destination dist\
+          Get-ChildItem -Filter *.exe -Recurse | Copy-Item -Destination dist\
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: lfhft-windows-build-${{ github.sha }}
+          path: dist/
+          retention-days: 14
+
+  # ==========================================
+  # STAGE 2: CD (Automated GitHub Release)
+  # ==========================================
+  cd-release:
+    needs: ci-build-and-test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+
+    steps:
+      - name: Download Verified Build
+        uses: actions/download-artifact@v8
+        with:
+          name: lfhft-windows-build-${{ github.sha }}
+          path: dist/
+
+      - name: Zip Release Bundle
+        shell: pwsh
+        run: Compress-Archive -Path dist\* -DestinationPath LF_HFT-${{ github.ref_name }}-win64.zip
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: LF_HFT-${{ github.ref_name }}-win64.zip
+          generate_release_notes: true
