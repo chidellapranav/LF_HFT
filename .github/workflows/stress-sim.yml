@@ -1,0 +1,135 @@
+name: LF_HFT Rigorous StressSim
+
+on:
+  push:
+    branches:
+      - feat/ci-cd-pipeline
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rigorous-stress-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve-main:
+    runs-on: windows-latest
+    outputs:
+      main_sha: ${{ steps.revision.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Pin development revision
+        id: revision
+        shell: pwsh
+        run: |
+          $sha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+
+  stress:
+    needs: resolve-main
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        regime: [normal, bull, bear, sideways, crash, volatile, macro, liquidity]
+    steps:
+      - name: Checkout stress harness
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Checkout exact development code from main
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-main.outputs.main_sha }}
+          path: dev
+          persist-credentials: false
+      - name: Compile development models with stress harness
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path stress-report | Out-Null
+          g++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -I dev/src ci/stress/stress.cpp dev/src/quant.cpp dev/src/factor_model.cpp -o stress.exe
+          exit $LASTEXITCODE
+      - name: Run walk-forward benchmark and factor stresses
+        shell: pwsh
+        env:
+          MAIN_SHA: ${{ needs.resolve-main.outputs.main_sha }}
+          REGIME: ${{ matrix.regime }}
+        run: |
+          # 6 seeds x 4 holding horizons x 60 decision windows, 10,000 MC paths per case.
+          # Cooperative 30-minute limit leaves time for reports and artifact upload.
+          .\stress.exe $env:REGIME stress-report $env:MAIN_SHA 60 6 10000 30
+          exit $LASTEXITCODE
+      - name: Ensure failure report exists
+        if: always()
+        shell: pwsh
+        env:
+          REGIME: ${{ matrix.regime }}
+          MAIN_SHA: ${{ needs.resolve-main.outputs.main_sha }}
+        run: |
+          New-Item -ItemType Directory -Force -Path stress-report | Out-Null
+          if (!(Test-Path stress-report/stress-results.md)) {
+            "# Stress simulation - $env:REGIME`n`nMain commit: $env:MAIN_SHA`n`nFAIL: test did not produce a report. See job log." | Set-Content stress-report/stress-results.md
+          }
+          if (!(Test-Path stress-report/failed-trades.md)) {
+            "# Failed trades - $env:REGIME`n`nTrade results unavailable. See job log." | Set-Content stress-report/failed-trades.md
+          }
+          Get-Content stress-report/stress-results.md | Select-String 'Overall result|Main commit|Elapsed seconds|Group status|INSUFFICIENT' | ForEach-Object { $_.Line } >> $env:GITHUB_STEP_SUMMARY
+      - name: Upload scenario and failed-trade Markdown
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: stress-case-${{ matrix.regime }}
+          path: stress-report/
+          retention-days: 30
+
+  consolidate:
+    needs: [resolve-main, stress]
+    if: always()
+    runs-on: windows-latest
+    steps:
+      - name: Download all scenario reports
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: stress-case-*
+          path: collected
+      - name: Consolidate benchmark and separate failed-trade log
+        shell: pwsh
+        env:
+          MAIN_SHA: ${{ needs.resolve-main.outputs.main_sha }}
+          MATRIX_RESULT: ${{ needs.stress.result }}
+        run: |
+          New-Item -ItemType Directory -Force -Path consolidated | Out-Null
+          $summary = 'consolidated/stress-summary.md'
+          $losses = 'consolidated/failed-trades.md'
+          "# Rigorous StressSim`n`nMain commit: $env:MAIN_SHA`n`nMatrix result: $env:MATRIX_RESULT`n`nBenchmark: 8% mean net return for every block of 10 completed trades; all loss trades fail.`n" | Set-Content -Encoding utf8 $summary
+          "# Failed trades across all scenarios`n`nSynthetic fixtures only.`n" | Set-Content -Encoding utf8 $losses
+          $expected = @('normal','bull','bear','sideways','crash','volatile','macro','liquidity')
+          $missing = @()
+          foreach ($regime in $expected) {
+            $dir = "collected/stress-case-$regime"
+            if (!(Test-Path "$dir/stress-results.md") -or !(Test-Path "$dir/failed-trades.md")) {
+              $missing += $regime
+              "`n## $regime`nFAIL: report missing; see job log." | Add-Content $summary
+              continue
+            }
+            Get-Content "$dir/stress-results.md" | Add-Content $summary
+            Get-Content "$dir/failed-trades.md" | Add-Content $losses
+          }
+          "# StressSim results`nMain: $env:MAIN_SHA`n`nMatrix: $env:MATRIX_RESULT`n`nMissing scenarios: $($missing -join ', ')`n`nDownload the consolidated StressSim artifact for detailed benchmarks and failed trades." >> $env:GITHUB_STEP_SUMMARY
+          if ($missing.Count -gt 0 -or $env:MATRIX_RESULT -ne 'success') { exit 1 }
+      - name: Upload consolidated reports even on failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: StressSim-${{ github.run_id }}
+          path: consolidated/
+          retention-days: 30
