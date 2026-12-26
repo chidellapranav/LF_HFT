@@ -23,5 +23,6 @@ struct Evaluation {
     std::size_t samples = 0, trades = 0;
 };
 Signal signal(const std::vector<Bar>& bars, const Settings& settings);
+Signal holding_signal(const std::vector<Bar>& bars, const Settings& settings, int sessions);
 Evaluation evaluate(const std::vector<Bar>& bars, const Settings& settings);
 }

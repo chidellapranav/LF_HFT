@@ -71,10 +71,7 @@ Model train(const std::vector<Sample>& samples, std::size_t count) {
     }
     return model;
 }
-}
-
-Signal signal(const std::vector<Bar>& bars, const Settings& settings) {
-    auto samples = observations(bars);
+Signal classify(const std::vector<Bar>& bars,const Settings& settings,const std::vector<Sample>& samples) {
     if (samples.size() < 60) return {};
     auto model = train(samples, samples.size());
     auto x = standardized(model, features(bars, bars.size() - 1));
@@ -85,6 +82,22 @@ Signal signal(const std::vector<Bar>& bars, const Settings& settings) {
     const auto index = static_cast<std::size_t>(driver - contributions.begin());
     return {true, probability, samples.size(), probability >= settings.buy ? "BUY" : probability <= settings.sell ? "SELL" : "HOLD",
             std::string(names[index]) + (*driver >= 0 ? " supports forecast" : " weighs on forecast")};
+}
+}
+
+Signal signal(const std::vector<Bar>& bars,const Settings& settings) {
+    return classify(bars,settings,observations(bars));
+}
+
+Signal holding_signal(const std::vector<Bar>& bars,const Settings& settings,int sessions) {
+    const double cost=(settings.fee_bps+settings.slip_bps)/10000;
+    if(sessions<1||sessions>1260||!std::isfinite(cost)||cost<0||cost>.05)return{};
+    std::vector<Sample> samples;
+    for(std::size_t i=60;i+static_cast<std::size_t>(sessions)<bars.size();++i){
+        const double net=bars[i+sessions].close/bars[i+1].open*(1-cost)/(1+cost)-1;
+        if(std::isfinite(net))samples.push_back({features(bars,i),net>0?1.0:0.0,net});
+    }
+    return classify(bars,settings,samples);
 }
 
 Evaluation evaluate(const std::vector<Bar>& bars, const Settings& settings) {

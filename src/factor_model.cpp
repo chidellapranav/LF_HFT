@@ -89,7 +89,7 @@ struct Design {std::vector<std::size_t> cols;Vec mean,scale;};
 Design design(const Refs& rows){Design d;for(std::size_t j=0;j<schema.size();++j){double sum=0,sum2=0;std::size_t n=0;for(auto* row:rows)if(known(row->x[j])){const auto v=row->x[j];sum+=v;sum2+=v*v;++n;}if(n<20||n*10<rows.size()*6)continue;const double m=sum/n,sd=std::sqrt(std::max(0.0,sum2/n-m*m));if(sd<1e-10)continue;d.cols.push_back(j);d.mean.push_back(m);d.scale.push_back(sd);}return d;}
 Vec transform(const Design& d,const Vec& raw){Vec v;v.reserve(d.cols.size());for(std::size_t i=0;i<d.cols.size();++i){const auto x=raw[d.cols[i]];v.push_back(known(x)?std::clamp((x-d.mean[i])/d.scale[i],-5.0,5.0):0);}return v;}
 struct Stump {std::size_t feature;double split,left,right;};
-struct Model {Design d;Vec weights;std::vector<Stump> stumps;double baseline=0,boost_base=0,blend=1;};
+struct Model {Design d;Vec weights;std::vector<Stump> stumps;double baseline=0,boost_base=0,blend=1,training_fraction=1;};
 Vec solve(std::vector<Vec> matrix,Vec rhs){const auto n=rhs.size();for(std::size_t i=0;i<n;++i){std::size_t pivot=i;for(std::size_t j=i+1;j<n;++j)if(std::abs(matrix[j][i])>std::abs(matrix[pivot][i]))pivot=j;std::swap(matrix[i],matrix[pivot]);std::swap(rhs[i],rhs[pivot]);if(std::abs(matrix[i][i])<1e-12)throw std::runtime_error("Singular factor model");const double div=matrix[i][i];for(std::size_t k=i;k<n;++k)matrix[i][k]/=div;rhs[i]/=div;for(std::size_t j=0;j<n;++j)if(j!=i){const double m=matrix[j][i];for(std::size_t k=i;k<n;++k)matrix[j][k]-=m*matrix[i][k];rhs[j]-=m*rhs[i];}}return rhs;}
 Model fit(const Refs& rows,double lambda,bool boost=true){
     if(rows.size()<30)throw std::runtime_error("Too few independent training rows");
@@ -108,27 +108,65 @@ Model fit(const Refs& rows,double lambda,bool boost=true){
 }
 std::pair<double,double> components(const Model& m,const Vec& raw){const auto x=transform(m.d,raw);double ridge=m.weights[0],boost=m.boost_base;for(std::size_t j=0;j<x.size();++j)ridge+=m.weights[j+1]*x[j];for(const auto& stump:m.stumps)boost+=x[stump.feature]<=stump.split?stump.left:stump.right;return {ridge,boost};}
 double predict(const Model& m,const Vec& raw){const auto [r,b]=components(m,raw);return m.blend*r+(1-m.blend)*b;}
+Refs trailing_rows(const Refs& rows,double fraction){
+    if(fraction==1||rows.empty())return rows;
+    const auto dates=unique_dates(rows);
+    const auto boundary=dates[static_cast<std::size_t>(dates.size()*(1-fraction))];
+    Refs recent;for(auto* row:rows)if(row->date>=boundary)recent.push_back(row);
+    return recent;
+}
 Model select_and_fit(const Refs& train){
-    const auto dates=unique_dates(train);double lambda=.2,blend=1;
-    if(dates.size()>=12){const auto split=dates[dates.size()*3/4];const auto inner=before(train,split);Refs validate;for(auto* s:train)if(s->date>=split)validate.push_back(s);
-        if(inner.size()>=30&&validate.size()>=10){double best=std::numeric_limits<double>::infinity();for(double candidate:{.05,.2,1.0}){try{const auto model=fit(inner,candidate);double cross=0,den=0;for(auto* row:validate){const auto [r,b]=components(model,row->x);cross+=(row->y-b)*(r-b);den+=(r-b)*(r-b);}const double w=den>1e-12?std::clamp(cross/den,0.0,1.0):1;double error=0;for(auto* row:validate){const auto [r,b]=components(model,row->x);error+=std::abs(row->y-(w*r+(1-w)*b));}if(error<best){best=error;lambda=candidate;blend=w;}}catch(const std::exception&){}}
-        }}
-    auto m=fit(train,lambda);m.blend=blend;return m;
+    const auto dates=unique_dates(train);double lambda=.2,blend=1,fraction=1;
+    if(dates.size()>=12){
+        const auto split=dates[dates.size()*3/4];const auto inner=before(train,split);
+        Refs validate;for(auto* s:train)if(s->date>=split)validate.push_back(s);
+        if(inner.size()>=30&&validate.size()>=10){
+            double best=std::numeric_limits<double>::infinity();
+            // Select the lookback on the inner chronological split only. The outer test is untouched.
+            for(double candidate_fraction:{1.0,.5}){
+                const auto candidate_rows=trailing_rows(inner,candidate_fraction);
+                if(candidate_rows.size()<30||unique_dates(candidate_rows).size()<12)continue;
+                std::vector<Stump> boost_stumps;bool boost_fitted=false;
+                for(double candidate:{.05,.2,1.0,5.0}){
+                    try{
+                        auto model=fit(candidate_rows,candidate,!boost_fitted);
+                        if(boost_fitted)model.stumps=boost_stumps;
+                        else{boost_stumps=model.stumps;boost_fitted=true;}
+                        double cross=0,den=0;
+                        for(auto* row:validate){const auto [r,b]=components(model,row->x);cross+=(row->y-b)*(r-b);den+=(r-b)*(r-b);}
+                        const double w=den>1e-12?std::clamp(cross/den,0.0,1.0):1;
+                        double error=0;for(auto* row:validate){const auto [r,b]=components(model,row->x);error+=std::abs(row->y-(w*r+(1-w)*b));}
+                        if(error<best){best=error;lambda=candidate;blend=w;fraction=candidate_fraction;}
+                    }catch(const std::exception&){}
+                }
+            }
+        }
+    }
+    auto m=fit(trailing_rows(train,fraction),lambda);m.blend=blend;m.training_fraction=fraction;return m;
 }
 
-struct Validation {double mae=0,baseline=0,accuracy=0;std::size_t n=0,windows=0;bool target_specific=false;Vec residuals,adverse;};
-Validation validate_walk(const Refs& all,const std::string& target){
+struct Validation {double mae=0,baseline=0,accuracy=0,trade_mean=0,trade_win_rate=0;std::size_t n=0,windows=0,trades=0;bool target_specific=false;Vec residuals,adverse;};
+Validation validate_walk(const Refs& all,const std::string& target,double cost_bps){
     Validation result;const auto dates=unique_dates(all);if(dates.size()<18)return result;
     struct Pred{const Sample* row;double prediction,baseline;};std::vector<Pred> preds;
     for(int fold=0;fold<3;++fold){const auto start=dates.size()*(55+fold*15)/100,end=dates.size()*(70+fold*15)/100;if(start>=dates.size()||start>=end)continue;const auto train=before(all,dates[start]);if(train.size()<30)continue;
         try{const auto m=select_and_fit(train);for(auto* row:all)if(row->date>=dates[start]&&(end==dates.size()||row->date<dates[end]))preds.push_back({row,predict(m,row->x),m.baseline});}catch(const std::exception&){continue;}}
     const auto target_count=std::count_if(preds.begin(),preds.end(),[&](const Pred& p){return p.row->symbol==target;});
     // Prefer out-of-sample errors for the requested security; cross-sectional errors are the fallback.
-    const bool own=target_count>=12;result.target_specific=own;std::string end_of_window;
+    const bool own=target_count>=12;result.target_specific=own;std::string end_of_window,trade_end;
+    const double cost=cost_bps/10000,net_multiplier=(1-cost)/(1+cost),break_even=-std::log(net_multiplier);
     for(const auto& p:preds){if(own&&p.row->symbol!=target)continue;const auto& s=*p.row;result.mae+=std::abs(s.y-p.prediction);result.baseline+=std::abs(s.y-p.baseline);result.accuracy+=(s.y>0)==(p.prediction>0);++result.n;
         const double scale=std::max(.002,s.vol);result.residuals.push_back((s.y-p.prediction)/scale);result.adverse.push_back(s.adverse/scale);
-        if(end_of_window.empty()||s.date>end_of_window){++result.windows;end_of_window=s.end;}}
-    if(result.n){result.mae/=result.n;result.baseline/=result.n;result.accuracy/=result.n;}return result;
+        if(end_of_window.empty()||s.date>end_of_window){++result.windows;end_of_window=s.end;}
+        // Only cost-clearing, non-overlapping target-specific predictions count toward economic evidence.
+        if(own&&p.prediction>break_even&&(trade_end.empty()||s.date>=trade_end)){
+            const double pnl=std::exp(s.y)*net_multiplier-1;
+            ++result.trades;result.trade_mean+=pnl;result.trade_win_rate+=pnl>0;trade_end=s.end;
+        }
+    }
+    if(result.n){result.mae/=result.n;result.baseline/=result.n;result.accuracy/=result.n;}
+    if(result.trades){result.trade_mean/=result.trades;result.trade_win_rate/=result.trades;}
+    return result;
 }
 
 struct Shock {std::string name;std::vector<std::pair<std::string,double>> changes;double dispersion=1;};
@@ -167,8 +205,12 @@ Forecast forecast(const History& history,const std::vector<Point>& points,const 
     const auto all_samples=samples_for(history,context,asof,f.modeled_sessions);Refs all;std::set<std::string> symbols;for(const auto& r:all_samples){all.push_back(&r);symbols.insert(r.symbol);}f.training_rows=all.size();f.training_symbols=symbols.size();
     if(all.size()<50){f.reason="Insufficient mature supervised observations";return f;}
     Model model;Validation val;
-    try{val=validate_walk(all,symbol);model=select_and_fit(all);}catch(const std::exception& error){f.reason=error.what();return f;}
+    try{val=validate_walk(all,symbol,cost_bps);model=select_and_fit(all);}catch(const std::exception& error){f.reason=error.what();return f;}
     f.validation_rows=val.n;f.independent_windows=val.windows;f.model_mae=val.mae;f.baseline_mae=val.baseline;f.direction_accuracy=val.accuracy;f.skill=val.baseline>0?1-val.mae/val.baseline:0;f.ridge_weight=model.blend;
+    f.independent_entry_signals=val.trades;f.heldout_trade_mean=val.trade_mean;f.heldout_trade_win_rate=val.trade_win_rate;f.training_fraction=model.training_fraction;
+    const auto fitted_rows=trailing_rows(all,model.training_fraction);symbols.clear();
+    for(const auto* row:fitted_rows)symbols.insert(row->symbol);
+    f.training_rows=fitted_rows.size();f.training_symbols=symbols.size();
     const auto transformed=transform(model.d,current);f.features=model.d.cols.size();
     for(std::size_t j=0;j<model.d.cols.size();++j){const auto i=model.d.cols[j];const bool present=known(current[i]);f.current_features+=present;const std::string group=schema[i].group;if(present&&group=="macro")++f.macro_features;if(present&&group=="fundamental")++f.fundamental_features;f.effects.push_back({schema[i].name,group,present?current[i]:0,model.blend*model.weights[j+1]*transformed[j],present});}
     for(const auto& def:schema){const auto active=std::find_if(f.effects.begin(),f.effects.end(),[&](const FeatureEffect& e){return e.name==def.name&&e.present;});if(active==f.effects.end()&&(std::string(def.group)=="fundamental"||std::string(def.group)=="macro"))f.gaps.push_back(def.name);}
@@ -178,14 +220,17 @@ Forecast forecast(const History& history,const std::vector<Point>& points,const 
     const bool fresh=age(asof,f.last_date)>=0&&age(asof,f.last_date)<=7;
     const bool price_consistent=std::abs(std::log(price/bars[count-1].close))<=std::log(1.20);
     const bool data_ok=actual_data&&fresh&&price_consistent&&f.fundamental_features>=1&&f.macro_features>=2&&f.current_features*10>=f.features*7;
-    f.validated=data_ok&&f.direct&&val.target_specific&&val.n>=20&&val.windows>=3&&f.skill>=.02&&f.direction_accuracy>=.50;
+    const bool statistical=val.target_specific&&val.n>=20&&val.windows>=3&&f.skill>=.02&&f.direction_accuracy>=.50;
+    const bool economic=val.trades>=3&&val.trade_mean>0&&val.trade_win_rate>=.52;
+    f.validated=data_ok&&f.direct&&statistical&&economic;
     if(!actual_data)f.reason="Synthetic demonstration data; no live trade assessment";
     else if(!fresh)f.reason="Local price history is stale relative to the requested analysis date";
     else if(!price_consistent)f.reason="Local close differs materially from the official reference price; check corporate-action adjustments";
     else if(!f.direct)f.reason="Requested horizon lacks mature independent outcomes; short-horizon projection only";
     else if(!data_ok)f.reason="Missing learned business/fundamental or macro factors; technical-only evidence is insufficient";
-    else if(!f.validated)f.reason="Purged walk-forward evidence did not satisfy the minimum skill and independent-period gates";
-    else {const auto& base=f.scenarios.front();const double limit=sessions<=42?-.30:-.50;const double odds=1-base.loss_chance;if(base.median>0&&base.average>0&&odds>=.52&&base.low>=limit){f.decision="CONSIDER ENTRY";f.reason="Passed aggressive return, probability and downside gates on the validated horizon";}else{f.decision="PASS";f.reason="Validated model did not pass the aggressive return / downside criteria";}}
+    else if(!statistical)f.reason="Purged walk-forward evidence did not satisfy the minimum skill and independent-period gates";
+    else if(!economic)f.reason="Independent held-out cost-clearing signals lack sufficient positive net performance";
+    else {const auto& base=f.scenarios.front();const double limit=sessions<=42?-.30:-.50;const double odds=1-base.loss_chance;if(base.median>0&&base.average>0&&odds>=.52&&base.low>=limit&&base.tail_loss>=limit){f.decision="CONSIDER ENTRY";f.reason="Passed aggressive return, cost-adjusted evidence and downside gates on the validated horizon";}else{f.decision="PASS";f.reason="Validated model did not pass the aggressive return / downside criteria";}}
     return f;
 }
 }

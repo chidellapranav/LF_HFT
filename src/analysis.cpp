@@ -339,10 +339,17 @@ void wizard(const std::vector<std::string>& args,std::istream& input,const Bridg
         out<<"\nLEARNING EVIDENCE\nTraining rows "<<f.training_rows<<" across "<<f.training_symbols<<" symbols | forecast model horizon "<<f.modeled_sessions<<" sessions | latest local bar "<<f.last_date<<"\n"
            <<"Held-out observations "<<f.validation_rows<<" | non-overlapping test windows "<<f.independent_windows<<" | direction accuracy "<<percent(f.direction_accuracy)<<"\n"
            <<"Held-out log-return MAE "<<percent(f.model_mae)<<" vs mean baseline "<<percent(f.baseline_mae)<<" | relative skill "<<percent(f.skill)<<"\n"
+           <<"Selected training lookback "<<percent(f.training_fraction)<<" of eligible dated observations | independent held-out cost-clearing signals "<<f.independent_entry_signals<<"\n"
+           <<"Held-out signal mean net return "<<(f.independent_entry_signals?percent(f.heldout_trade_mean):"Unavailable")<<" | positive net return frequency "<<(f.independent_entry_signals?percent(f.heldout_trade_win_rate):"Unavailable")<<"\n"
            <<"Current learned features "<<f.current_features<<'/'<<f.features<<" | fundamentals "<<f.fundamental_features<<" | macro "<<f.macro_features<<" | ridge ensemble share "<<percent(f.ridge_weight)<<"\n"
            <<"Leading standardized ridge contributions to predicted log-return (boosted component excluded):\n";
         for(std::size_t i=0;i<std::min<std::size_t>(12,f.effects.size());++i){const auto& e=f.effects[i];out<<"  "<<e.name<<" | "<<(e.present?money(e.value):"missing")<<" | "<<percent(e.contribution)<<'\n';}
         if(!f.gaps.empty()){out<<"Unavailable/unlearned factors: ";for(const auto& gap:f.gaps)out<<gap<<" ";out<<'\n';}
+        const auto& local=history.at(d.symbol);
+        const auto last=std::upper_bound(local.begin(),local.end(),asof,[](const std::string& date,const quant::Bar& bar){return date<bar.date;});
+        quant::Settings baseline_settings;baseline_settings.fee_bps=cost_bps;baseline_settings.slip_bps=0;
+        const auto baseline=quant::holding_signal(std::vector<quant::Bar>(local.begin(),last),baseline_settings,sessions);
+        if(baseline.ready)out<<"Fixed-horizon technical baseline: estimated net-profit classification score "<<percent(baseline.probability)<<" | "<<baseline.samples<<" mature observations. The factor model's validation controls the assessment.\n";
         out<<"Stress shifts are hypothetical; Changed counts directly perturbed learned features. Residual resampling uses held-out errors; longer projections decay the learned drift and resample blocks. Historical dependence, future regime changes, dividends and execution uncertainty are incompletely represented.\n";
     }else if(d.price&&d.volatility){
         scenario::Assumptions a;a.price=*d.price;a.capital=std::max(100000.0,*d.price*2);a.sessions=sessions;a.cost_bps=cost_bps;a.annual_volatility=*d.volatility/100;

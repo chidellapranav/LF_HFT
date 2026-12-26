@@ -22,6 +22,8 @@ struct Forecast {
     std::size_t training_rows=0, validation_rows=0, independent_windows=0, features=0, current_features=0;
     std::size_t fundamental_features=0, macro_features=0, training_symbols=0;
     double model_mae=0, baseline_mae=0, direction_accuracy=0, skill=0, ridge_weight=1, reference_price=0, cost_fraction=0;
+    std::size_t independent_entry_signals=0;
+    double heldout_trade_mean=0, heldout_trade_win_rate=0, training_fraction=1;
     std::vector<FeatureEffect> effects;
     std::vector<std::string> gaps;
     std::vector<StressResult> scenarios;
